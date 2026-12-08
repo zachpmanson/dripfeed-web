@@ -11,7 +11,7 @@
       let pkgs = nixpkgs.legacyPackages.${system};
       in {
         devShells.default = pkgs.mkShell {
-          packages = [ pkgs.nodejs pkgs.pnpm ];
+          packages = [ pkgs.nodejs pkgs.pnpm pkgs.go ];
         };
         packages.default = pkgs.callPackage ./nix/package.nix {
           # The locked git rev of this flake + its commit date, so the built

@@ -1,0 +1,453 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+
+	_ "modernc.org/sqlite"
+)
+
+const catalogLimit = 128
+
+var errNotFound = errors.New("not found")
+
+type conflict string
+
+func (e conflict) Error() string { return string(e) }
+
+type folder struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+type feed struct {
+	ID          int64  `json:"id"`
+	FolderID    *int64 `json:"folder_id"`
+	URL         string `json:"url"`
+	Title       string `json:"title"`
+	SourceTitle string `json:"source_title"`
+	LastChecked *int64 `json:"last_checked"`
+	LastSuccess *int64 `json:"last_success"`
+	PollError   string `json:"poll_error"`
+}
+
+type article struct {
+	ID        int64  `json:"id"`
+	FeedID    int64  `json:"feed_id"`
+	Title     string `json:"title"`
+	URL       string `json:"url"`
+	Published *int64 `json:"published"`
+	Read      bool   `json:"read"`
+	Starred   bool   `json:"starred"`
+}
+
+type articleDetail struct {
+	article
+	Content string `json:"content"`
+}
+
+type change struct {
+	Seq    int64           `json:"seq"`
+	Kind   string          `json:"kind"`
+	ID     int64           `json:"id"`
+	Op     string          `json:"op"`
+	Record json.RawMessage `json:"record,omitempty"`
+}
+
+type snapshot struct {
+	Cursor   int64     `json:"cursor"`
+	Folders  []folder  `json:"folders"`
+	Feeds    []feed    `json:"feeds"`
+	Articles []article `json:"articles"`
+}
+
+const schema = `
+CREATE TABLE folders (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ name TEXT NOT NULL
+);
+CREATE TABLE feeds (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ folder_id INTEGER REFERENCES folders(id) ON DELETE RESTRICT,
+ url TEXT NOT NULL UNIQUE,
+ title TEXT NOT NULL DEFAULT '',
+ source_title TEXT NOT NULL DEFAULT '',
+ last_checked INTEGER,
+ last_success INTEGER,
+ poll_error TEXT NOT NULL DEFAULT '',
+ next_poll INTEGER NOT NULL DEFAULT 0,
+ failures INTEGER NOT NULL DEFAULT 0,
+ etag TEXT NOT NULL DEFAULT '',
+ last_modified TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX feeds_folder ON feeds(folder_id);
+CREATE INDEX feeds_due ON feeds(next_poll, id);
+CREATE TABLE articles (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ feed_id INTEGER NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+ item_key TEXT NOT NULL,
+ title TEXT NOT NULL,
+ url TEXT NOT NULL,
+ published INTEGER,
+ content TEXT NOT NULL,
+ is_read INTEGER NOT NULL DEFAULT 0,
+ starred INTEGER NOT NULL DEFAULT 0,
+ UNIQUE(feed_id, item_key)
+);
+CREATE INDEX articles_feed ON articles(feed_id, id);
+CREATE INDEX articles_read ON articles(is_read, id);
+CREATE INDEX articles_starred ON articles(starred, id);
+CREATE TABLE changes (
+ seq INTEGER PRIMARY KEY AUTOINCREMENT,
+ kind TEXT NOT NULL,
+ entity_id INTEGER NOT NULL,
+ op TEXT NOT NULL,
+ record BLOB
+);
+PRAGMA user_version = 1;
+`
+
+func openDB(path string) (*sql.DB, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := file.Close(); err != nil {
+		return nil, err
+	}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"}
+	db, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, err
+	}
+	// Serialize transactions within the single process; never hold a connection while fetching.
+	db.SetMaxOpenConns(1)
+	err = transact(context.Background(), db, func(tx *sql.Tx) error {
+		var version int
+		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
+			return err
+		}
+		switch version {
+		case 0:
+			_, err := tx.Exec(schema)
+			return err
+		case 1:
+			return nil
+		default:
+			return fmt.Errorf("unsupported database version %d", version)
+		}
+	})
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	return db, nil
+}
+
+func transact(ctx context.Context, db *sql.DB, run func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := run(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func logChange(ctx context.Context, tx *sql.Tx, kind string, id int64, value any) error {
+	op := "delete"
+	var record []byte
+	if value != nil {
+		op = "upsert"
+		var err error
+		record, err = json.Marshal(value)
+		if err != nil {
+			return err
+		}
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO changes(kind,entity_id,op,record) VALUES(?,?,?,?)`, kind, id, op, record)
+	return err
+}
+
+func (f folder) log(ctx context.Context, tx *sql.Tx) error {
+	return logChange(ctx, tx, "folder", f.ID, f)
+}
+
+func (f feed) log(ctx context.Context, tx *sql.Tx) error {
+	return logChange(ctx, tx, "feed", f.ID, f)
+}
+
+func (a article) log(ctx context.Context, tx *sql.Tx) error {
+	return logChange(ctx, tx, "article", a.ID, a)
+}
+
+type scanner interface{ Scan(...any) error }
+
+type queries interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func collect[T any](ctx context.Context, db queries, query string, scan func(scanner) (T, error), args ...any) ([]T, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]T, 0)
+	for rows.Next() {
+		value, err := scan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, value)
+	}
+	return out, rows.Err()
+}
+
+func found(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return errNotFound
+	}
+	return err
+}
+
+func scanFolder(row scanner) (f folder, err error) {
+	err = found(row.Scan(&f.ID, &f.Name))
+	return
+}
+
+const feedCols = `id,folder_id,url,title,source_title,last_checked,last_success,poll_error`
+
+func scanFeed(row scanner) (f feed, err error) {
+	err = found(row.Scan(&f.ID, &f.FolderID, &f.URL, &f.Title, &f.SourceTitle, &f.LastChecked, &f.LastSuccess, &f.PollError))
+	return
+}
+
+func getFeed(ctx context.Context, db queries, id int64) (feed, error) {
+	return scanFeed(db.QueryRowContext(ctx, `SELECT `+feedCols+` FROM feeds WHERE id=?`, id))
+}
+
+const articleCols = `a.id,a.feed_id,a.title,a.url,a.published,a.is_read,a.starred`
+
+func scanArticle(row scanner) (a article, err error) {
+	err = found(row.Scan(&a.ID, &a.FeedID, &a.Title, &a.URL, &a.Published, &a.Read, &a.Starred))
+	return
+}
+
+func getArticle(ctx context.Context, db queries, id int64) (a articleDetail, err error) {
+	err = found(db.QueryRowContext(ctx, `SELECT `+articleCols+`,a.content FROM articles a WHERE a.id=?`, id).
+		Scan(&a.ID, &a.FeedID, &a.Title, &a.URL, &a.Published, &a.Read, &a.Starred, &a.Content))
+	return
+}
+
+func listFolders(ctx context.Context, db queries) ([]folder, error) {
+	return collect(ctx, db, `SELECT id,name FROM folders ORDER BY id`, scanFolder)
+}
+
+func listFeeds(ctx context.Context, db queries) ([]feed, error) {
+	return collect(ctx, db, `SELECT `+feedCols+` FROM feeds ORDER BY id`, scanFeed)
+}
+
+func saveFolder(ctx context.Context, db *sql.DB, f folder) (folder, error) {
+	err := transact(ctx, db, func(tx *sql.Tx) (err error) {
+		if f.ID == 0 {
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM folders`).Scan(&count); err != nil {
+				return err
+			}
+			if count >= catalogLimit {
+				return conflict("folder limit reached")
+			}
+			err = tx.QueryRowContext(ctx, `INSERT INTO folders(name) VALUES(?) RETURNING id`, f.Name).Scan(&f.ID)
+		} else {
+			err = found(tx.QueryRowContext(ctx, `UPDATE folders SET name=? WHERE id=? RETURNING id`, f.Name, f.ID).Scan(&f.ID))
+		}
+		if err != nil {
+			return err
+		}
+		return f.log(ctx, tx)
+	})
+	return f, err
+}
+
+func deleteFolder(ctx context.Context, db *sql.DB, id int64) error {
+	return transact(ctx, db, func(tx *sql.Tx) error {
+		var hasFeeds bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM feeds WHERE folder_id=?)`, id).Scan(&hasFeeds); err != nil {
+			return err
+		}
+		if hasFeeds {
+			return conflict("move or delete the folder's feeds first")
+		}
+		if err := found(tx.QueryRowContext(ctx, `DELETE FROM folders WHERE id=? RETURNING id`, id).Scan(&id)); err != nil {
+			return err
+		}
+		return logChange(ctx, tx, "folder", id, nil)
+	})
+}
+
+type feedEdit struct {
+	URL       string
+	Title     *string
+	FolderID  *int64
+	SetFolder bool
+}
+
+func saveFeed(ctx context.Context, db *sql.DB, id int64, edit feedEdit) (f feed, err error) {
+	err = transact(ctx, db, func(tx *sql.Tx) error {
+		if edit.FolderID != nil {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM folders WHERE id=?)`, edit.FolderID).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				return conflict("folder does not exist")
+			}
+		}
+		if id == 0 {
+			var count int
+			if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM feeds`).Scan(&count); err != nil {
+				return err
+			}
+			if count >= catalogLimit {
+				return conflict("feed limit reached")
+			}
+			f, err = scanFeed(tx.QueryRowContext(ctx, `INSERT INTO feeds(url,title,folder_id) VALUES(?,coalesce(?,''),?)
+ON CONFLICT(url) DO NOTHING RETURNING `+feedCols, edit.URL, edit.Title, edit.FolderID))
+			if errors.Is(err, errNotFound) {
+				return conflict("feed URL already subscribed")
+			}
+		} else {
+			f, err = scanFeed(tx.QueryRowContext(ctx, `UPDATE feeds SET title=coalesce(?,title), folder_id=CASE WHEN ? THEN ? ELSE folder_id END
+WHERE id=? RETURNING `+feedCols, edit.Title, edit.SetFolder, edit.FolderID, id))
+		}
+		if err != nil {
+			return err
+		}
+		return f.log(ctx, tx)
+	})
+	return
+}
+
+func deleteFeed(ctx context.Context, db *sql.DB, id int64) error {
+	return transact(ctx, db, func(tx *sql.Tx) error {
+		if err := found(tx.QueryRowContext(ctx, `DELETE FROM feeds WHERE id=? RETURNING id`, id).Scan(&id)); err != nil {
+			return err
+		}
+		// The feed tombstone also invalidates all articles under that feed.
+		return logChange(ctx, tx, "feed", id, nil)
+	})
+}
+
+func updateArticle(ctx context.Context, db *sql.DB, id int64, read, starred *bool) (a article, err error) {
+	err = transact(ctx, db, func(tx *sql.Tx) error {
+		a, err = scanArticle(tx.QueryRowContext(ctx, `UPDATE articles SET is_read=coalesce(?,is_read), starred=coalesce(?,starred)
+WHERE id=? RETURNING id,feed_id,title,url,published,is_read,starred`, read, starred, id))
+		if err != nil {
+			return err
+		}
+		return a.log(ctx, tx)
+	})
+	return
+}
+
+type historyFilter struct {
+	Before, FeedID, FolderID int64
+	Root                     bool
+	Read, Starred            *bool
+	Limit                    int
+}
+
+func history(ctx context.Context, db queries, f historyFilter) ([]article, error) {
+	query := `SELECT ` + articleCols + ` FROM articles a`
+	if f.FolderID != 0 || f.Root {
+		query += ` JOIN feeds f ON f.id=a.feed_id`
+	}
+	query += ` WHERE 1=1`
+	var args []any
+	if f.Before != 0 {
+		query += ` AND a.id<?`
+		args = append(args, f.Before)
+	}
+	if f.FeedID != 0 {
+		query += ` AND a.feed_id=?`
+		args = append(args, f.FeedID)
+	}
+	if f.FolderID != 0 {
+		query += ` AND f.folder_id=?`
+		args = append(args, f.FolderID)
+	} else if f.Root {
+		query += ` AND f.folder_id IS NULL`
+	}
+	if f.Read != nil {
+		query += ` AND a.is_read=?`
+		args = append(args, *f.Read)
+	}
+	if f.Starred != nil {
+		query += ` AND a.starred=?`
+		args = append(args, *f.Starred)
+	}
+	return collect(ctx, db, query+` ORDER BY a.id DESC LIMIT ?`, scanArticle, append(args, f.Limit)...)
+}
+
+func bootstrap(ctx context.Context, db *sql.DB, recent int) (s snapshot, err error) {
+	err = transact(ctx, db, func(tx *sql.Tx) error {
+		// Capture the high-water mark in the same snapshot as the returned records.
+		if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(seq),0) FROM changes`).Scan(&s.Cursor); err != nil {
+			return err
+		}
+		if s.Folders, err = listFolders(ctx, tx); err != nil {
+			return err
+		}
+		if s.Feeds, err = listFeeds(ctx, tx); err != nil {
+			return err
+		}
+		s.Articles = make([]article, 0)
+		for _, f := range s.Feeds {
+			if recent == 0 {
+				break
+			}
+			items, err := history(ctx, tx, historyFilter{FeedID: f.ID, Limit: recent})
+			if err != nil {
+				return err
+			}
+			s.Articles = append(s.Articles, items...)
+		}
+		return nil
+	})
+	return
+}
+
+func changes(ctx context.Context, db *sql.DB, after int64, limit int) (items []change, err error) {
+	err = transact(ctx, db, func(tx *sql.Tx) error {
+		var latest int64
+		if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(seq),0) FROM changes`).Scan(&latest); err != nil {
+			return err
+		}
+		if after > latest {
+			return conflict("cursor is ahead of the server; bootstrap again")
+		}
+		items, err = collect(ctx, tx, `SELECT seq,kind,entity_id,op,record FROM changes WHERE seq>? ORDER BY seq LIMIT ?`,
+			func(row scanner) (c change, err error) {
+				var record []byte
+				err = row.Scan(&c.Seq, &c.Kind, &c.ID, &c.Op, &record)
+				c.Record = record
+				return
+			}, after, limit)
+		return err
+	})
+	return
+}

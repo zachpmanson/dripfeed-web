@@ -1,0 +1,58 @@
+# Dripfeed native API (v1)
+
+A single-user Go HTTP service with a local SQLite database. It does not change the existing frontend or its Nextcloud integration.
+
+## Run and check
+
+From the repo root:
+
+```sh
+nix develop
+cd backend
+export GOFLAGS=-p=2 GOMAXPROCS=2
+go test ./...
+go vet ./...
+go test -race ./...
+go run . -listen 127.0.0.1:8787 -db dripfeed.sqlite -origin http://127.0.0.1:8787
+```
+
+`-listen` accepts only loopback IP literals. `-db` defaults to `dripfeed.sqlite`; use a private, persistent directory and only one server process per database. Keep backups (stop the process before taking a file copy). With no `-origin`, writes carrying an `Origin` header are rejected; native/CLI requests without that header still work. Example local calls:
+
+```sh
+curl -H 'Content-Type: application/json' -d '{"url":"https://example.org/feed.xml"}' http://127.0.0.1:8787/api/v1/feeds
+curl http://127.0.0.1:8787/api/v1/bootstrap
+```
+
+## HTTP API
+
+Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated integers; dates are UTC Unix seconds or `null`. Writes are explicit (no toggles or GET side effects). `POST` and `PATCH` require a single JSON object (`Content-Type: application/json`, up to 8 KiB); unknown/duplicate fields are rejected. `DELETE` accepts no body. Success is `200`, `201` (create), or `204` (delete); Matched route errors use `{"error":"…"}` with `400`, `403`, `404`, `409`, or `500`. The router itself uses plain-text `404`/`405` for unmatched paths and methods.
+
+| Route | Contract |
+|---|---|
+| `GET /folders`, `GET /feeds` | List records in ID order. |
+| `POST /folders`, `PATCH /folders/{id}` | Body `{"name":"Reading"}`. Folders are flat. |
+| `DELETE /folders/{id}` | Empty folders only; move or delete their feeds first (`409` otherwise). |
+| `POST /feeds` | `{"url":"https://…","title":"Optional override","folder_id":null}`. Only `url` is required. The feed is queued, not fetched on the request. URL is immutable; duplicate normalized URLs return `409`. |
+| `PATCH /feeds/{id}` | Set `title` (empty uses `source_title`) and/or `folder_id` (`null` moves to root). Feed data includes `source_title`, `last_checked`, `last_success` and `poll_error` (empty on success). |
+| `DELETE /feeds/{id}` | Deletes the subscription and all its articles. |
+| `GET /articles` | `{articles, next_before}`; descending article ID (ingestion order, not publication date). Optional `feed_id`, `folder_id` (ID or `root`), `read=true\|false`, `starred=true\|false`, `before` (exclusive), `limit` (default 50, max 100). Reuse filters and pass `next_before` as `before` until `null`. Pages are not a read snapshot across requests. |
+| `GET /articles/{id}` | Article metadata (`id`, `feed_id`, `title`, `url`, `published`, `read`, `starred`) plus `content`. **All feed text, article URLs and content are untrusted.** Content may contain HTML and is only served inside JSON. Clients must sanitize before rendering HTML and decide how to handle remote resources; never inject raw content into the document. |
+| `PATCH /articles/{id}` | Set either or both of `{"read":true,"starred":false}`; the response is article metadata. |
+| `GET /bootstrap?recent=5` | `{folders, feeds, articles, cursor}`. Includes `recent` article metadata records per feed (0–10, default 5, highest IDs first within each feed). The catalog and cursor come from one SQLite snapshot. Fetch older metadata via history and `content` via detail. |
+| `GET /changes?after=0&limit=100` | `{changes, cursor, has_more}`. In increasing `seq` order strictly after `after` (max 200 changes per page). |
+
+For sync, bootstrap into a new/cleared local cache. Apply changes in `seq` order: `{seq,kind,id,op,record}` with kind `folder`, `feed`, or `article`; `upsert` replaces metadata by ID, `delete` omits `record`. A feed tombstone **also removes all cached articles for that feed**; there are no individual tombstones for that cascade. Apply records and save the returned `cursor` together, repeat immediately if `has_more`, otherwise poll from that cursor later. An empty page echoes `after`. A cursor ahead of the latest sequence returns `409`: discard the cache and bootstrap again. A restore that overlaps sequence numbers cannot be detected by that check; re-bootstrap after any reset or restore. The log currently has no pruning, and deleting a feed does not purge earlier metadata from it.
+
+## Caddy routing contract (future, not configured here)
+
+Serve this API on the **same HTTPS origin** as the web app. Protect both `/api` and `/api/*` (all methods, **including reads**) with the existing Caddy Basic Auth using `creds.zach` as on the Stash vhost. Do not change `/apps/*`. Preserve the full request path and `Origin` when proxying to a separately agreed loopback port (`8787` is a local default, not a deployment decision). Caddy terminates TLS and must strip downstream `Authorization` before proxying (e.g. `header_up -Authorization`); send no credential or identity headers to the backend. Set `-origin` to the exact serialized public origin, e.g. `https://feeds.example.org` without a trailing slash. There is no backend auth or CORS, so do not expose its listener or route around Basic Auth. Other local processes can access the loopback listener. If local workloads are not all trusted, use a permission-restricted Unix socket or equivalent isolation before going live.
+
+## Polling and limits
+
+There are at most 128 folders and 128 subscriptions. One worker picks due feeds every 15 seconds, with at most 16 polls per pass and one fetch at a time. Success schedules another poll in 30 minutes; failure retains articles and validators and retries with 1–60 minute capped exponential backoff. Direct HTTP responses support ETag and Last-Modified; validators are not forwarded across redirects. RSS/Atom ingestion considers the first 200 entries per successful response, deduplicating by per-feed GUID/Atom ID, then usable link, then a title/date or content fallback. Repeated entries keep the original content and local read/star state.
+
+Feed requests are credential-free HTTP(S) on standard ports with no ambient proxy, cookies, or referrer. Do not subscribe to URLs with secrets in the path or query: URLs appear in the API and change log. DNS answers and connected literals must be public; each of up to three redirects is rechecked, and HTTPS-to-HTTP redirects are rejected. Deadline: 12 seconds per fetch; body: 2 MiB, identity encoding only. XML depth, tokens, attributes and namespace work are bounded; feeds with `xml:base` are rejected. Tests inject synthetic feeds and synthetic DNS/connections and do not exercise public services.
+
+Before deployment, verify egress controls that prevent the worker from reaching internal, platform, and operator-only destinations over either address family, including any such addresses outside private IP ranges. Monitor the DB and set a filesystem storage budget with headroom for SQLite transactions; both article history and the change log grow over time.
+
+Not included: graph, imports/migrations from legacy services, client integration, auto-discovery, manual refresh, enclosures/media proxy, content refresh for known entries, retention, or multi-user support.

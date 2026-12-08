@@ -1,0 +1,267 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/netip"
+	"net/url"
+	"strings"
+	"time"
+)
+
+const (
+	maxFeedURL  = 2048
+	maxFeedBody = 2 << 20
+)
+
+func feedURL(raw string) (*url.URL, error) {
+	if raw == "" || len(raw) > maxFeedURL {
+		return nil, errors.New("feed URL must be 1–2048 bytes")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Opaque != "" || u.User != nil {
+		return nil, errors.New("expected an HTTP(S) feed URL without credentials")
+	}
+	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	port := "80"
+	if u.Scheme == "https" {
+		port = "443"
+	}
+	if (u.Port() != "" && u.Port() != port) || strings.HasSuffix(u.Host, ":") {
+		return nil, errors.New("feed URL must use the standard scheme port")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Is6() != strings.HasPrefix(u.Host, "[") || !publicIP(ip) {
+			return nil, errors.New("feed URL address is invalid or not public")
+		}
+		host = ip.Unmap().String()
+		if ip.Unmap().Is6() {
+			host = "[" + host + "]"
+		}
+	} else {
+		if !publicHostname(host) || strings.HasPrefix(u.Host, "[") {
+			return nil, errors.New("expected a public feed hostname")
+		}
+	}
+	u.Host = host
+	u.Fragment, u.RawFragment = "", ""
+	if u.Path == "" {
+		u.Path = "/"
+	}
+	if len(u.String()) > maxFeedURL {
+		return nil, errors.New("feed URL exceeds 2048 bytes after normalization")
+	}
+	return u, nil
+}
+
+func publicHostname(host string) bool {
+	if !strings.Contains(host, ".") || len(host) > 253 {
+		return false
+	}
+	for _, blocked := range []string{"localhost", "local", "internal", "home.arpa", "onion", "invalid", "test", "example"} {
+		if host == blocked || strings.HasSuffix(host, "."+blocked) {
+			return false
+		}
+	}
+	for label := range strings.SplitSeq(host, ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, ch := range label {
+			if !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+var specialNetworks = []netip.Prefix{
+	// IPv4 IANA special-purpose allocations (including globally reachable exceptions).
+	netip.MustParsePrefix("0.0.0.0/8"), netip.MustParsePrefix("10.0.0.0/8"),
+	netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("172.16.0.0/12"),
+	netip.MustParsePrefix("192.0.0.0/24"), netip.MustParsePrefix("192.0.2.0/24"),
+	netip.MustParsePrefix("192.31.196.0/24"), netip.MustParsePrefix("192.52.193.0/24"),
+	netip.MustParsePrefix("192.88.99.0/24"), netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("192.175.48.0/24"), netip.MustParsePrefix("198.18.0.0/15"),
+	netip.MustParsePrefix("198.51.100.0/24"), netip.MustParsePrefix("203.0.113.0/24"),
+	netip.MustParsePrefix("224.0.0.0/3"),
+	// Within IPv6 global unicast space, reject special, transition, and documentation ranges.
+	netip.MustParsePrefix("2001::/23"), netip.MustParsePrefix("2001:db8::/32"),
+	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("2620:4f:8000::/48"),
+	netip.MustParsePrefix("3fff::/20"),
+}
+
+var globalIPv6 = netip.MustParsePrefix("2000::/3")
+
+func publicIP(ip netip.Addr) bool {
+	if ip.Zone() != "" {
+		return false
+	}
+	ip = ip.Unmap()
+	if !ip.IsGlobalUnicast() || (ip.Is6() && !globalIPv6.Contains(ip)) {
+		return false
+	}
+	for _, blocked := range specialNetworks {
+		if blocked.Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+type resolver func(context.Context, string, string) ([]netip.Addr, error)
+type connector func(context.Context, string, string) (net.Conn, error)
+
+func publicDial(lookup resolver, connect connector) connector {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil || (port != "80" && port != "443") {
+			return nil, errors.New("invalid feed dialing address")
+		}
+		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		ips := []netip.Addr{}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			ips = append(ips, ip)
+		} else {
+			if !publicHostname(host) {
+				return nil, errors.New("invalid feed hostname")
+			}
+			// Resolve an absolute name (no local search suffixes) once per hop. The
+			// dial below receives only a checked literal, never a second DNS lookup.
+			ips, err = lookup(ctx, "ip", host+".")
+			if err != nil || len(ips) == 0 || len(ips) > 32 {
+				return nil, errors.New("feed DNS lookup failed or returned too many addresses")
+			}
+		}
+		for _, ip := range ips {
+			if !publicIP(ip) {
+				return nil, errors.New("feed DNS includes a non-public address")
+			}
+		}
+		for _, ip := range ips[:min(4, len(ips))] {
+			attempt, finish := context.WithTimeout(ctx, 1250*time.Millisecond)
+			conn, err := connect(attempt, network, net.JoinHostPort(ip.Unmap().String(), port))
+			finish()
+			if err == nil {
+				return conn, nil
+			}
+		}
+		return nil, errors.New("could not connect to public feed address")
+	}
+}
+
+type validators struct{ ETag, LastModified string }
+type fetched struct {
+	Body        []byte
+	URL         *url.URL
+	NotModified bool
+	Validators  validators
+}
+
+type fetcher func(context.Context, string, validators) (fetched, error)
+
+func safeFetcher(lookup resolver, connect connector) fetcher {
+	transport := &http.Transport{
+		// No Proxy, cookie jar, ambient credentials, HTTP auth, or TLS overrides.
+		DialContext:            publicDial(lookup, connect),
+		DisableKeepAlives:      true, // Re-resolve and validate each redirect, including same-host ones.
+		DisableCompression:     true,
+		TLSHandshakeTimeout:    4 * time.Second,
+		ResponseHeaderTimeout:  6 * time.Second,
+		MaxResponseHeaderBytes: 32 << 10,
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   12 * time.Second,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) > 3 {
+				return errors.New("too many feed redirects")
+			}
+			u, err := feedURL(req.URL.String())
+			if err != nil {
+				return err
+			}
+			if via[len(via)-1].URL.Scheme == "https" && u.Scheme != "https" {
+				return errors.New("feed redirected from HTTPS to HTTP")
+			}
+			req.URL, req.Host = u, u.Host
+			// Drop even the automatic Referer and validators; the next URL did not
+			// issue them and the Referer could include a private query token.
+			req.Header = http.Header{}
+			setFetchHeaders(req)
+			return nil
+		},
+	}
+	return func(ctx context.Context, raw string, previous validators) (fetched, error) {
+		u, err := feedURL(raw)
+		if err != nil {
+			return fetched{}, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		if err != nil {
+			return fetched{}, errors.New("invalid feed request")
+		}
+		setFetchHeaders(req)
+		if previous.ETag != "" {
+			req.Header.Set("If-None-Match", previous.ETag)
+		}
+		if previous.LastModified != "" {
+			req.Header.Set("If-Modified-Since", previous.LastModified)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			return fetched{}, errors.New("feed request failed (network, timeout, or URL policy)")
+		}
+		defer resp.Body.Close()
+		result := fetched{URL: resp.Request.URL}
+		if resp.Request.Response == nil {
+			result.Validators = validators{ETag: shortHeader(resp.Header.Get("ETag")), LastModified: shortHeader(resp.Header.Get("Last-Modified"))}
+			if resp.StatusCode == http.StatusNotModified && previous != (validators{}) {
+				result.NotModified = true
+				if result.Validators.ETag == "" {
+					result.Validators.ETag = previous.ETag
+				}
+				if result.Validators.LastModified == "" {
+					result.Validators.LastModified = previous.LastModified
+				}
+				return result, nil
+			}
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fetched{}, fmt.Errorf("feed returned HTTP %d", resp.StatusCode)
+		}
+		if enc := resp.Header.Values("Content-Encoding"); len(enc) > 0 && (len(enc) != 1 || !strings.EqualFold(enc[0], "identity")) {
+			return fetched{}, errors.New("feed used an unsupported content encoding")
+		}
+		if resp.ContentLength > maxFeedBody {
+			return fetched{}, errors.New("feed body exceeds 2 MiB")
+		}
+		result.Body, err = io.ReadAll(io.LimitReader(resp.Body, maxFeedBody+1))
+		if err != nil {
+			return fetched{}, errors.New("could not read feed body")
+		}
+		if len(result.Body) > maxFeedBody {
+			return fetched{}, errors.New("feed body exceeds 2 MiB")
+		}
+		return result, nil
+	}
+}
+
+func setFetchHeaders(req *http.Request) {
+	req.Header.Set("User-Agent", "Dripfeed/1.0")
+	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1")
+}
+
+func shortHeader(s string) string {
+	if len(s) > 512 {
+		return ""
+	}
+	return s
+}

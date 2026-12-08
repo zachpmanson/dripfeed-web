@@ -1,0 +1,362 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"mime"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+type invalid string
+
+func (e invalid) Error() string { return string(e) }
+
+type endpoint func(http.ResponseWriter, *http.Request) (any, error)
+
+func newAPI(db *sql.DB, origin string) http.Handler {
+	mux := http.NewServeMux()
+	register := func(pattern string, status int, handle endpoint) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+			result, err := handle(w, r)
+			if err != nil {
+				var bad invalid
+				var con conflict
+				switch {
+				case errors.As(err, &bad):
+					problem(w, http.StatusBadRequest, bad.Error())
+				case errors.As(err, &con):
+					problem(w, http.StatusConflict, con.Error())
+				case errors.Is(err, errNotFound):
+					problem(w, http.StatusNotFound, "not found")
+				default:
+					log.Printf("API error on %s: %v", pattern, err)
+					problem(w, http.StatusInternalServerError, "internal server error")
+				}
+				return
+			}
+			if status == http.StatusNoContent {
+				w.WriteHeader(status)
+			} else {
+				writeJSON(w, status, result)
+			}
+		})
+	}
+	register("GET /api/v1/folders", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		return listFolders(r.Context(), db)
+	})
+	register("GET /api/v1/feeds", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		return listFeeds(r.Context(), db)
+	})
+	folderWrite := func(w http.ResponseWriter, r *http.Request) (any, error) {
+		id, err := optionalPathID(r)
+		if err != nil {
+			return nil, err
+		}
+		var name string
+		if _, err := readObject(w, r, map[string]any{"name": &name}); err != nil {
+			return nil, err
+		}
+		name = strings.TrimSpace(name)
+		if name == "" || len(name) > 200 {
+			return nil, invalid("name must be 1–200 UTF-8 bytes")
+		}
+		return saveFolder(r.Context(), db, folder{ID: id, Name: name})
+	}
+	register("POST /api/v1/folders", 201, folderWrite)
+	register("PATCH /api/v1/folders/{id}", 200, folderWrite)
+	register("DELETE /api/v1/folders/{id}", 204, remove(db, deleteFolder))
+
+	feedWrite := func(w http.ResponseWriter, r *http.Request) (any, error) {
+		id, err := optionalPathID(r)
+		if err != nil {
+			return nil, err
+		}
+		var edit feedEdit
+		fields := map[string]any{"title": &edit.Title, "folder_id": &edit.FolderID}
+		if id == 0 {
+			fields["url"] = &edit.URL
+		}
+		keys, err := readObject(w, r, fields)
+		if err != nil {
+			return nil, err
+		}
+		if edit.Title != nil && len(*edit.Title) > 200 {
+			return nil, invalid("title must be at most 200 UTF-8 bytes")
+		}
+		if edit.FolderID != nil && *edit.FolderID <= 0 {
+			return nil, invalid("folder_id must be positive or null")
+		}
+		if id == 0 {
+			u, err := feedURL(edit.URL)
+			if err != nil {
+				return nil, invalid(err.Error())
+			}
+			edit.URL = u.String()
+		}
+		edit.SetFolder = keys["folder_id"]
+		return saveFeed(r.Context(), db, id, edit)
+	}
+	register("POST /api/v1/feeds", 201, feedWrite)
+	register("PATCH /api/v1/feeds/{id}", 200, feedWrite)
+	register("DELETE /api/v1/feeds/{id}", 204, remove(db, deleteFeed))
+
+	register("GET /api/v1/articles", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		f, err := parseHistory(r)
+		if err != nil {
+			return nil, err
+		}
+		items, err := history(r.Context(), db, f)
+		if err != nil {
+			return nil, err
+		}
+		p := articlePage{Articles: items}
+		if len(items) == f.Limit {
+			p.Articles = items[:len(items)-1]
+			p.NextBefore = &p.Articles[len(p.Articles)-1].ID
+		}
+		return p, nil
+	})
+	register("GET /api/v1/articles/{id}", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		id, err := optionalPathID(r)
+		if err != nil {
+			return nil, err
+		}
+		return getArticle(r.Context(), db, id)
+	})
+	register("PATCH /api/v1/articles/{id}", 200, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		id, err := optionalPathID(r)
+		if err != nil {
+			return nil, err
+		}
+		var read, starred *bool
+		if _, err := readObject(w, r, map[string]any{"read": &read, "starred": &starred}); err != nil {
+			return nil, err
+		}
+		return updateArticle(r.Context(), db, id, read, starred)
+	})
+	register("GET /api/v1/bootstrap", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		q, err := queryParams(r, "recent")
+		if err != nil {
+			return nil, err
+		}
+		recent, err := number(q, "recent", 5, 0, 10)
+		if err != nil {
+			return nil, err
+		}
+		return bootstrap(r.Context(), db, int(recent))
+	})
+	register("GET /api/v1/changes", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		q, err := queryParams(r, "after", "limit")
+		if err != nil {
+			return nil, err
+		}
+		after, err := number(q, "after", 0, 0, maxID)
+		if err != nil {
+			return nil, err
+		}
+		limit, err := number(q, "limit", 100, 1, 200)
+		if err != nil {
+			return nil, err
+		}
+		items, err := changes(r.Context(), db, after, int(limit)+1)
+		if err != nil {
+			return nil, err
+		}
+		p := changePage{Cursor: after, Changes: items, HasMore: len(items) > int(limit)}
+		if p.HasMore {
+			p.Changes = items[:limit]
+		}
+		if n := len(p.Changes); n > 0 {
+			p.Cursor = p.Changes[n-1].Seq
+		}
+		return p, nil
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			if values := r.Header.Values("Origin"); len(values) != 0 &&
+				(len(values) != 1 || origin == "" || values[0] != origin) {
+				problem(w, http.StatusForbidden, "origin not allowed")
+				return
+			}
+			if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+				problem(w, http.StatusForbidden, "cross-origin request not allowed")
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		mux.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+type articlePage struct {
+	Articles   []article `json:"articles"`
+	NextBefore *int64    `json:"next_before"`
+}
+
+type changePage struct {
+	Changes []change `json:"changes"`
+	Cursor  int64    `json:"cursor"`
+	HasMore bool     `json:"has_more"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func problem(w http.ResponseWriter, status int, message string) {
+	writeJSON(w, status, map[string]string{"error": message})
+}
+
+func remove(db *sql.DB, delete func(context.Context, *sql.DB, int64) error) endpoint {
+	return func(_ http.ResponseWriter, r *http.Request) (any, error) {
+		if r.ContentLength != 0 {
+			return nil, invalid("DELETE does not accept a body")
+		}
+		id, err := optionalPathID(r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, delete(r.Context(), db, id)
+	}
+}
+
+func readObject(w http.ResponseWriter, r *http.Request, fields map[string]any) (map[string]bool, error) {
+	kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	charset, hasCharset := params["charset"]
+	if err != nil || kind != "application/json" || len(r.Header.Values("Content-Type")) != 1 ||
+		(len(params) != 0 && (len(params) != 1 || !hasCharset || !strings.EqualFold(charset, "utf-8"))) {
+		return nil, invalid("expected Content-Type: application/json")
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8<<10))
+	if err != nil || !utf8.Valid(data) {
+		return nil, invalid("expected a UTF-8 JSON body of at most 8 KiB")
+	}
+	d := json.NewDecoder(bytes.NewReader(data))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return nil, invalid("expected a JSON object")
+	}
+	keys := make(map[string]bool)
+	for d.More() {
+		t, err := d.Token()
+		if err != nil {
+			return nil, invalid("invalid JSON key")
+		}
+		key, ok := t.(string)
+		if !ok || fields[key] == nil || keys[key] {
+			return nil, invalid("unknown or duplicate JSON key")
+		}
+		keys[key] = true
+		var raw json.RawMessage
+		if err := d.Decode(&raw); err != nil || (key != "folder_id" && string(raw) == "null") || json.Unmarshal(raw, fields[key]) != nil {
+			return nil, invalid("invalid JSON field: " + key)
+		}
+	}
+	if t, err := d.Token(); err != nil || t != json.Delim('}') || len(keys) == 0 {
+		return nil, invalid("expected a non-empty JSON object")
+	}
+	if _, err := d.Token(); err != io.EOF {
+		return nil, invalid("unexpected data after JSON object")
+	}
+	return keys, nil
+}
+
+func optionalPathID(r *http.Request) (int64, error) {
+	if raw := r.PathValue("id"); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw {
+			return 0, invalid("invalid ID")
+		}
+		return id, nil
+	}
+	return 0, nil // Collection POST.
+}
+
+func queryParams(r *http.Request, allowed ...string) (url.Values, error) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return nil, invalid("invalid query")
+	}
+	for key, items := range values {
+		ok := false
+		for _, a := range allowed {
+			ok = ok || a == key
+		}
+		if !ok || len(items) != 1 {
+			return nil, invalid("unknown or duplicate query parameter")
+		}
+	}
+	return values, nil
+}
+
+const maxID = 1<<63 - 1
+
+func number(q url.Values, key string, def, min, max int64) (int64, error) {
+	if !q.Has(key) {
+		return def, nil
+	}
+	s := q.Get(key)
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil || n < min || n > max || strconv.FormatInt(n, 10) != s {
+		return 0, invalid(fmt.Sprintf("%s must be an integer from %d to %d", key, min, max))
+	}
+	return n, nil
+}
+
+func parseHistory(r *http.Request) (f historyFilter, err error) {
+	q, err := queryParams(r, "before", "feed_id", "folder_id", "read", "starred", "limit")
+	if err != nil {
+		return f, err
+	}
+	limit, err := number(q, "limit", 50, 1, 100)
+	if err != nil {
+		return f, err
+	}
+	f.Limit = int(limit) + 1
+	if f.Before, err = number(q, "before", 0, 1, maxID); err != nil {
+		return f, err
+	}
+	if f.FeedID, err = number(q, "feed_id", 0, 1, maxID); err != nil {
+		return f, err
+	}
+	if f.Root = q.Get("folder_id") == "root"; !f.Root {
+		if f.FolderID, err = number(q, "folder_id", 0, 1, maxID); err != nil {
+			return f, err
+		}
+	}
+	flag := func(key string) (*bool, error) {
+		switch q.Get(key) {
+		case "true":
+			b := true
+			return &b, nil
+		case "false":
+			b := false
+			return &b, nil
+		default:
+			if q.Has(key) {
+				return nil, invalid(key + " must be true or false")
+			}
+			return nil, nil
+		}
+	}
+	if f.Read, err = flag("read"); err != nil {
+		return f, err
+	}
+	f.Starred, err = flag("starred")
+	return
+}

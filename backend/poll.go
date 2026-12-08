@@ -1,0 +1,259 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/xml"
+	"errors"
+	"io"
+	"log"
+	"net/url"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mmcdole/gofeed"
+	"golang.org/x/net/html/charset"
+)
+
+const (
+	pollInterval = 30 * time.Minute
+	pollBatch    = 16
+	maxItems     = 200
+	pollTick     = 15 * time.Second
+)
+
+type pendingFeed struct {
+	ID  int64
+	URL string
+	validators
+}
+
+type poller struct {
+	db    *sql.DB
+	fetch fetcher
+	now   func() time.Time
+}
+
+func (p poller) run(ctx context.Context) {
+	tick := time.NewTicker(pollTick)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		if err := p.once(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("polling database error: %v", err)
+		}
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func (p poller) once(ctx context.Context) error {
+	// The subscriptions table is the durable queue. No request starts a worker;
+	// one loop polls at most one feed at a time, in due-time order.
+	for range pollBatch {
+		var f pendingFeed
+		err := p.db.QueryRowContext(ctx, `SELECT id,url,etag,last_modified FROM feeds WHERE next_poll<=? ORDER BY next_poll,id LIMIT 1`, p.now().Unix()).
+			Scan(&f.ID, &f.URL, &f.ETag, &f.LastModified)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		response, fetchErr := p.fetch(ctx, f.URL, f.validators)
+		var parsed *gofeed.Feed
+		if fetchErr == nil && !response.NotModified {
+			parsed, fetchErr = parseFeed(response.Body)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err := p.record(ctx, f.ID, response, parsed, fetchErr); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func parseFeed(body []byte) (*gofeed.Feed, error) {
+	// The feed parser supports recursive extension elements. Bound XML nesting
+	// before passing untrusted XML to it, and disallow directives (e.g. DTDs).
+	if len(body) > maxFeedBody {
+		return nil, errors.New("feed body exceeds 2 MiB")
+	}
+	d := xml.NewDecoder(bytes.NewReader(body))
+	d.CharsetReader = charset.NewReaderLabel
+	d.Entity = xml.HTMLEntity
+	depth, roots, attributes := 0, 0, 0
+	// The downstream parser copies in-scope namespaces per element.
+	var namespaces [65]int
+	namespaceWork := 0
+	for count := 0; ; count++ {
+		token, err := d.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, errors.New("feed is not valid XML")
+		}
+		if count >= 50000 {
+			return nil, errors.New("feed XML has too many tokens")
+		}
+		switch token := token.(type) {
+		case xml.StartElement:
+			if depth == 0 {
+				roots++
+				if roots != 1 {
+					return nil, errors.New("feed XML must have a single root")
+				}
+			}
+			depth++
+			if depth == len(namespaces) {
+				return nil, errors.New("feed XML is nested too deeply")
+			}
+			attributes += len(token.Attr)
+			if len(token.Attr) > 64 || attributes > 30000 {
+				return nil, errors.New("feed XML has too many attributes")
+			}
+			namespaces[depth] = namespaces[depth-1]
+			for _, attr := range token.Attr {
+				switch {
+				case attr.Name.Space == "http://www.w3.org/XML/1998/namespace" && attr.Name.Local == "base":
+					// The feed library expands the base into every relative URL before
+					// we can limit output size; don't enable unbounded expansion.
+					return nil, errors.New("feed XML uses unsupported xml:base")
+				case attr.Name.Space == "xmlns" || attr.Name == (xml.Name{Local: "xmlns"}):
+					namespaces[depth]++
+				}
+			}
+			namespaceWork += namespaces[depth]
+			if namespaceWork > 200000 {
+				return nil, errors.New("feed XML has too many in-scope namespace bindings")
+			}
+		case xml.EndElement:
+			depth--
+		case xml.Directive:
+			return nil, errors.New("feed XML contains a directive")
+		case xml.CharData:
+			if depth == 0 && len(bytes.TrimSpace(bytes.TrimPrefix(token, []byte("\xef\xbb\xbf")))) > 0 {
+				return nil, errors.New("feed XML has data outside its root")
+			}
+		}
+	}
+	parsed, err := gofeed.NewParser().Parse(bytes.NewReader(body))
+	if err != nil || parsed == nil || (parsed.FeedType != "rss" && parsed.FeedType != "atom") {
+		return nil, errors.New("could not parse RSS or Atom feed")
+	}
+	return parsed, nil
+}
+
+func (p poller) record(ctx context.Context, id int64, response fetched, parsed *gofeed.Feed, fetchErr error) error {
+	checked := p.now().Unix()
+	return transact(ctx, p.db, func(tx *sql.Tx) error {
+		var fails int
+		if err := tx.QueryRowContext(ctx, `SELECT failures FROM feeds WHERE id=?`, id).Scan(&fails); err != nil {
+			if errors.Is(err, sql.ErrNoRows) { // Deleted during fetch; the old ID is never reused.
+				return nil
+			}
+			return err
+		}
+		if fetchErr != nil {
+			fails = min(fails+1, 7)
+			delay := min(time.Minute<<uint(fails-1), time.Hour)
+			f, err := scanFeed(tx.QueryRowContext(ctx, `UPDATE feeds SET last_checked=?,poll_error=?,failures=?,next_poll=?
+WHERE id=? RETURNING `+feedCols, checked, clip(fetchErr.Error(), 200), fails, checked+int64(delay.Seconds()), id))
+			if err != nil {
+				return err
+			}
+			return f.log(ctx, tx)
+		}
+		var sourceTitle *string
+		if parsed != nil {
+			title := clip(parsed.Title, 200)
+			sourceTitle = &title
+			// Standard feeds normally list newest first; insert in reverse order
+			// so those entries also land first in ID-ordered history.
+			for i := min(len(parsed.Items), maxItems) - 1; i >= 0; i-- {
+				if err := insertItem(ctx, tx, id, parsed.Items[i], response.URL); err != nil {
+					return err
+				}
+			}
+		}
+		f, err := scanFeed(tx.QueryRowContext(ctx, `UPDATE feeds SET last_checked=?,last_success=?,poll_error='',failures=0,
+next_poll=?,etag=?,last_modified=?,source_title=coalesce(?,source_title) WHERE id=? RETURNING `+feedCols,
+			checked, checked, checked+int64(pollInterval.Seconds()), response.Validators.ETag, response.Validators.LastModified, sourceTitle, id))
+		if err != nil {
+			return err
+		}
+		return f.log(ctx, tx)
+	})
+}
+
+func insertItem(ctx context.Context, tx *sql.Tx, feedID int64, item *gofeed.Item, base *url.URL) error {
+	var published *int64
+	if item.PublishedParsed != nil {
+		value := item.PublishedParsed.Unix()
+		published = &value
+	}
+	content := item.Content
+	if content == "" {
+		content = item.Description
+	}
+	link := articleURL(item.Link, base)
+	key := "id:" + strings.TrimSpace(item.GUID)
+	if key == "id:" {
+		switch {
+		case link != "":
+			key = "url:" + link
+		case item.Title != "" || item.Published != "":
+			key = "title-date:" + item.Title + "\x00" + item.Published
+		default:
+			key = "text:" + content
+		}
+	}
+	hash := sha256.Sum256([]byte(key))
+	itemKey := hex.EncodeToString(hash[:])
+	a, err := scanArticle(tx.QueryRowContext(ctx, `INSERT INTO articles(feed_id,item_key,title,url,published,content)
+SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM articles WHERE feed_id=? AND item_key=?)
+RETURNING id,feed_id,title,url,published,is_read,starred`, feedID, itemKey, clip(item.Title, 512), link, published,
+		clip(content, 64<<10), feedID, itemKey))
+	if errors.Is(err, errNotFound) {
+		return nil // No update to (or change log for) an existing item.
+	}
+	if err != nil {
+		return err
+	}
+	return a.log(ctx, tx)
+}
+
+func articleURL(raw string, base *url.URL) string {
+	raw = strings.TrimSpace(raw)
+	u, err := url.Parse(raw)
+	if err != nil || raw == "" {
+		return ""
+	}
+	if base != nil {
+		u = base.ResolveReference(u)
+	}
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil || len(u.String()) > maxFeedURL {
+		return ""
+	}
+	return u.String()
+}
+
+func clip(s string, size int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if len(s) <= size {
+		return s
+	}
+	for !utf8.RuneStart(s[size]) {
+		size--
+	}
+	return s[:size]
+}
