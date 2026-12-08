@@ -59,10 +59,10 @@ try {
     if (message.method === 'Fetch.requestPaused') {
       const { requestId, request } = message.params
       const url = new URL(request.url)
-      // Vite normally proxies /apps to the real News server, including mutating GETs.
+      // Block the development Go proxy, including reads.
       if (
         url.origin === new URL(server.resolvedUrls.local[0]).origin &&
-        !url.pathname.startsWith('/apps') &&
+        !url.pathname.startsWith('/api') &&
         request.method === 'GET'
       ) {
         void send('Fetch.continueRequest', { requestId })
@@ -146,9 +146,9 @@ try {
   evidence.browser = (await send('Browser.getVersion')).product
   await send('Page.navigate', { url: `${server.resolvedUrls.local[0]}tests/fixtures/dialogs.html` })
   await eventually(() => evaluate(`!!document.querySelector('#settings')`))
-  await evaluate(`fetch('/apps/news/api/v1-3/items/fixture/fulltext').catch(() => {})`)
+  await evaluate(`fetch('/api/v1/bootstrap').catch(() => {})`)
   await eventually(() => evidence.blockedRequests.length === 1)
-  assert.ok(evidence.blockedRequests[0].includes('/apps/news/'))
+  assert.ok(evidence.blockedRequests[0].includes('/api/v1/'))
   const open = async (kind) => {
     // Use real keyboard activation, not a synthetic click.
     await evaluate(`document.querySelector('#${kind}').focus()`)
@@ -313,57 +313,6 @@ try {
       `${kind}: AX name, initial focus, Tab/Shift-Tab, inert app/iframe, padding/drag, Escape/close/backdrop, restored trigger`,
     )
   }
-  await open('add')
-  await click(' .app-dialog input[type=checkbox]')
-  await eventually(() => evaluate(`!!document.querySelector(' .app-dialog input[type=password]')`))
-  assert.equal(
-    await evaluate(
-      `document.querySelector(' .app-dialog input[type=password]').closest('label').textContent`,
-    ),
-    'Feed password',
-  )
-  await evaluate(`document.querySelector(' .app-dialog input[type=password]').focus()`)
-  await send('Input.insertText', { text: 'dummy-feed-password' })
-  await send('Emulation.setDeviceMetricsOverride', {
-    width: 360,
-    height: 450,
-    deviceScaleFactor: 1,
-    mobile: false,
-  })
-  for (const theme of ['dark', 'light']) {
-    await evaluate(`document.documentElement.dataset.theme = '${theme}'`)
-    const metrics = await evaluate(
-      `(() => {const d=document.querySelector('.app-dialog'); const r=d.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,scrolls:d.scrollHeight>d.clientHeight}})()`,
-    )
-    assert.ok(
-      metrics.left >= 0 && metrics.right <= 360 && metrics.top >= 0 && metrics.bottom <= 450,
-    )
-    assert.equal(metrics.scrolls, true, 'expanded feed auth form scrolls within small viewport')
-    await evaluate(`document.querySelector(' .app-dialog button[type=submit]').focus()`)
-    await key('Tab')
-    assert.equal(
-      await evaluate(`document.activeElement.matches(' .app-dialog button[aria-label=close]')`),
-      true,
-    )
-  }
-  await key('Escape')
-  await closed('add')
-  await open('add')
-  assert.equal(
-    await evaluate(`!!document.querySelector(' .app-dialog input[type=password]')`),
-    false,
-  )
-  await evaluate(`document.querySelector(' .app-dialog input[type=checkbox]').click()`)
-  assert.equal(
-    await evaluate(`document.querySelector(' .app-dialog input[type=password]').value`),
-    '',
-  )
-  await key('Escape')
-  await closed('add')
-  evidence.checks.push(
-    'feed auth: labelled masked password; optional controls reset on reopen; expanded form fits/scrolls at 360x450 in both themes; Tab wraps; no API submission',
-  )
-
   // Preference changes must really insert/remove the editor and preserve Tab edges.
   await open('settings')
   await click('.app-dialog button[aria-label=close]')
@@ -461,7 +410,6 @@ try {
       [native, 'settings'],
     ]) {
       await open(first)
-      if (first === 'add') await click('.app-dialog input[type=checkbox]')
       await evaluate(
         `window.savedControl = document.querySelector('.app-dialog input[type=password]') ?? document.querySelector('.app-dialog textarea') ?? document.querySelector('.app-dialog input') ?? document.querySelector('.app-dialog button'); savedControl.focus()`,
       )

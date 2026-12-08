@@ -1,48 +1,80 @@
-# dripfeed-web
+# Dripfeed Web — native preview
 
-A fast, self-hostable web client for [Nextcloud News](https://apps.nextcloud.com/apps/news), with **rarity-weighted sorting**. Works in the browser, talks to the News REST API, and mirrors your feeds into IndexedDB so it stays snappy offline-ish.
+A Vite/React RSS reader for the [native Go + SQLite API](backend/README.md). It
+uses only the same-origin `/api/v1` API. Keep this preview on its own origin and
+point it at a separate SQLite file. **There is no automatic migration** of
+Nextcloud logins, subscriptions, articles, ratings, or read/star state. Use the
+old reader to export subscriptions for reference and add the desired feeds here.
+The preview can export native subscriptions and folders as OPML; it cannot import OPML.
 
-Live at [dripfeed.zachmanson.com](https://dripfeed.zachmanson.com).
+## Local startup
 
-## Features
+Run from the worktree in two terminals:
 
-- **Rarity sorting** — cross-feed views rank by rarity (scaling real post age by inverse power law of feed posting frequency), computed over each feed's newest 20 items. Feed/folder views stay newest-first.
-- **Unread-only browsing** — per-feed/folder native unread queries; all unread items arrive in one request.
-- **Full-article extraction** — a button in the reader header fetches the original URL via the News server's built-in scraper (`GET /apps/news/items/{id}/fulltext`) and swaps in the extracted body.
-- **Folder actions** — right-click a sidebar folder (or focus it and press Shift+F10) to rename it or add a feed with that folder preselected.
-- **Per-feed settings** — right-click a feed → _Feed settings_ to default a feed to full-article extraction. The flag is the News server's own per-feed `fullTextEnabled` (`PATCH /apps/news/feeds/{feedId}`), so the server scrapes new items as they arrive and other clients see the full text too; the reader also extracts existing items as you open them.
-- **Custom article CSS** — replace or extend the reader's default stylesheet from Settings (live preview, `url()`/`@import` stripped).
-- **Offline-ish local mirror** — newest-20-per-feed + full starred set in IndexedDB; optimistic read/star toggles; a 3-minute background poll (plus a wake on tab focus/visibility) that reconciles read/star state changed by other clients through the server's `/items/updated` delta.
-- **Themes** — independent UI and article light/dark/system modes; show/hide favicons.
-- **Click to read** — double click an item to mark it read (the default), or enable single click in Settings.
-
-## How it works
-
-- **Stack:** Vite + React + TypeScript + `idb` (IndexedDB). No backend — it talks straight to the News REST API.
-- **Auth:** HTTP Basic with your Nextcloud **app password** (use an app password, not your real one). Nextcloud login credentials are stored in `localStorage`.
-- **Password-protected feeds:** in Add → Feed, enable **Use HTTP Basic Auth** for optional feed username/password fields. These are separate from your Nextcloud login. Nextcloud stores them to fetch the feed; dripfeed-web keeps them only in the open form and clears them after success, when disabled, when switching to Folder, or when the dialog closes. An empty feed password is supported. Authenticated subscriptions use the app-root `/apps/*` proxy; ordinary feeds still use the versioned API.
-- **Same-origin proxy:** the app expects `/apps/*` to be reverse-proxied to your Nextcloud (the production caddy vhost does this; the dev server proxies to `nextcloud.zachmanson.com` by default — see `vite.config.ts`). Basic auth works because requests are same-origin.
-
-## Development
-
-Requires Node + pnpm (or `nix develop` — the flake ships a devshell).
-
-```bash
-pnpm install
-pnpm dev          # vite dev server (proxies /apps/* to nextcloud.zachmanson.com)
-pnpm build        # typecheck + production build to dist/
-pnpm typecheck    # tsc --noEmit only
-pnpm lint         # ESLint checks for app and Vite config
-pnpm format       # format source and project config/docs with Prettier
-pnpm format:check # verify formatting without changing files
+```sh
+nix develop
+cd backend
+GOMAXPROCS=2 GOFLAGS=-p=2 go run . -listen 127.0.0.1:8787 \
+  -db /path/to/private/native-preview.sqlite -origin http://127.0.0.1:5173
 ```
 
-The Makefile wraps these (`make dev`, `make build`, `make typecheck`, `make lint`, `make format`, `make format-check`).
+```sh
+nix develop
+pnpm install --frozen-lockfile --child-concurrency=2
+pnpm dev --port 5173
+```
 
-## Deploying (Nix)
+Open `http://127.0.0.1:5173` (not `localhost`: the API checks the exact `Origin`
+on browser writes). The Vite proxy targets only the local Go API; neither
+listener provides local authentication. Do not reuse a live database or make
+either local listener public.
 
-The repo's flake builds a static bundle (`nix build .#default`, output in `dist/`). The nix build inlines the locked git rev + build date into the bundle so the Settings panel shows the real commit. On Zach's infra it deploys via `deploy-service dripfeed-web` (see `hosts/naboo/services/caddy.nix` in the nix repo).
+On a future deployment, Caddy must protect the whole `/api` path family with
+browser HTTP Basic Auth on the same HTTPS origin, strip `Authorization` before
+proxying, and preserve `Origin`. See the backend routing contract. The app does
+not collect or store a password. If a fetch receives 401, use **Sign in** to
+open the protected API URL as a browser navigation, then reload the reader.
+There is no app-level sign-out; browser-managed Basic Auth is outside the app.
 
-## Configuration
+## Reader behavior and limits
 
-Point it at your own Nextcloud by leaving the URL blank when served behind a matching `/apps/*` proxy, or set a full base URL in the login form. Versioned API routes support configured remote instances (with CORS) and Nextcloud subpaths. Full-article extraction, per-feed full-text settings (reading and writing), and password-protected feed subscriptions only support the app-root `/apps/*` proxy: leave the URL blank or use this app's origin with no Nextcloud subpath. On `https://dripfeed.zachmanson.com`, the exact production backend URL `https://nextcloud.zachmanson.com` (root only) is also accepted and all API requests use the same-origin proxy, including for existing saved logins. This alias does not apply on other deployments. These legacy features otherwise reject remote origins and same-origin non-root base paths before sending any request or credentials; regular API sync remains available.
+- Use the list or newspaper, newest or rarity sort, feed/folder views and the
+  dedicated unread and starred views. Rarity is based on up to 20 dated cached
+  items per feed, so it may refine as more history is loaded.
+- Bootstrap loads at most ten recent metadata rows per subscription. **Load more**
+  requests one bounded page from the current scope (including older unread and
+  starred articles); sidebar counts describe loaded articles, not server totals.
+  Article bodies are fetched on open, trimmed to bounded sanitized prose, and
+  rendered in the isolated reader frame. The detail cache keeps up to 24 bodies;
+  an evicted body is fetched again when opened. Newspaper cards show headlines
+  when the body is not cached. Remote inline images/media are not fetched;
+  safe outbound links are available. Close any tabs running the earlier preview
+  before upgrading its local cache; older cached bodies will be fetched again.
+- Read/unread and star/unstar are explicit server writes. The mirror is updated
+  from the change log after confirmation; manual Refresh and background sync
+  check for remote updates. Refresh does not force a feed poll. A new tab needs
+  a successful API check before showing cached data.
+- Add/rename/move/delete subscriptions, and create/rename/delete empty folders.
+  Feed polling is asynchronous. A failed poll is shown in the feed row tooltip.
+  Full-text extraction, per-feed credentials, favicons from the server, manual
+  feed polling and mark-all-read are not available in this preview.
+- IndexedDB `dripfeed-native-v1` and native URL item/scope IDs are separate from
+  the old reader. A cursor-ahead 409 still atomically reboots the native cache
+  when the mismatch is detectable. **Close all preview tabs before switching,
+  restoring, or resetting the server database.** A database change while any
+  preview tab remains open is unsupported. Clear only `dripfeed-native-v1` for
+  the preview origin before using the replacement database, and do not reuse
+  old native article links. Overlapping sequence numbers cannot identify a
+  replacement database. Before production, a server generation precondition
+  is desirable to fence stale requests, especially writes.
+
+## Checks
+
+```sh
+nix develop --command bash -c 'export RAYON_NUM_THREADS=2 GOMAXPROCS=2
+  pnpm test --maxWorkers=2 && pnpm typecheck && pnpm lint && pnpm format:check && pnpm build'
+```
+
+See [browser tests](tests/README.md) for the local Go + Chromium smoke and
+separate component/browser checks. Nothing in this preview changes deployment
+infrastructure.

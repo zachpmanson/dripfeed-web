@@ -1,33 +1,18 @@
-import {
-  IconFileText,
-  IconStar,
-  IconStarFilled,
-  IconCircleFilled,
-  IconCircle,
-} from '@tabler/icons-react'
+import { IconStar, IconStarFilled, IconCircleFilled, IconCircle } from '@tabler/icons-react'
 import { useEffect, useRef } from 'react'
 import type { NewsItem } from '../../api/types'
-import type { useStore } from '../../hooks'
+import type { ReaderActions } from '../../hooks'
 import { titleFor } from '../../utils'
 import { IconButton } from '../ui/IconButton'
-import { Spinner } from '../ui/Spinner'
 
 export default function ReaderHeader({
   item,
   focusTitle = false,
   actions,
-  extracting,
-  extractError,
-  autoExtract,
-  onExtract,
 }: {
   item: NewsItem
   focusTitle?: boolean
-  actions: ReturnType<typeof useStore>['actions']
-  extracting: boolean
-  extractError: string | null
-  autoExtract: boolean
-  onExtract: () => void
+  actions: ReaderActions
 }) {
   const titleRef = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
@@ -41,14 +26,18 @@ export default function ReaderHeader({
         tabIndex={-1}
         className="m-0 min-w-0 font-['Paper_Serif',Georgia,serif] text-[1.15rem] leading-[1.3] font-normal [overflow-wrap:anywhere]"
       >
-        <a
-          className="text-app-text no-underline hover:underline"
-          href={item.url}
-          target="_blank"
-          rel="noreferrer"
-        >
-          {titleFor(item)}
-        </a>
+        {item.url ? (
+          <a
+            className="text-app-text no-underline hover:underline"
+            href={item.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            {titleFor(item)}
+          </a>
+        ) : (
+          titleFor(item)
+        )}
       </h2>
       <div className="m-0 flex shrink-0 gap-[0.4rem]">
         <IconButton
@@ -62,21 +51,6 @@ export default function ReaderHeader({
           ) : (
             <IconStar className="btn-icon" aria-hidden="true" />
           )}
-        </IconButton>
-        <IconButton
-          variant="bare"
-          title={
-            extractError
-              ? `Extract full article — ${extractError}`
-              : autoExtract
-                ? 'Extract full article — this feed defaults to the extracted article'
-                : 'Extract full article from the original URL'
-          }
-          disabled={extracting}
-          onClick={onExtract}
-          className="text-[1.05rem] leading-none"
-        >
-          {extracting ? <Spinner /> : <IconFileText className="btn-icon" aria-hidden="true" />}
         </IconButton>
         <IconButton
           variant="bare"

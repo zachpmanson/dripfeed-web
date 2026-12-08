@@ -23,7 +23,7 @@ export function plainExcerpt(html: string, limit = 320): string {
   return characters.slice(0, limit).join('').trimEnd() + '…'
 }
 
-export function safeImageUrl(value: string | null, base: string): string | null {
+export function safeImageUrl(value: string | null | undefined, base: string): string | null {
   if (!value?.trim()) return null
   try {
     // An unsafe article URL must not become a base for a relative resource.

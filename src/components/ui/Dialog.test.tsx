@@ -5,16 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Dialog } from './Dialog'
 import { SettingsModal } from '../settings/SettingsModal'
 import { AddModal } from '../feed/AddModal'
-import { FeedSettingsModal } from '../feed/FeedSettingsModal'
-import type { NewsFeed } from '../../api/types'
-import type { Settings } from '../../settings'
-import { createFeed, createFolder } from '../../api/news'
-import { setFeedFullText } from '../../actions'
+import { createFeed, createFolder } from '../../api/native'
 
-vi.mock('../../api/news', () => ({ createFeed: vi.fn(), createFolder: vi.fn() }))
-vi.mock('../../actions', () => ({ setFeedFullText: vi.fn() }))
-const settings: Settings = { baseUrl: '', user: 'reader', appPassword: 'test' }
-const feed = { id: 42, title: 'Example', fullTextEnabled: false } as NewsFeed
+vi.mock('../../api/native', () => ({ createFeed: vi.fn(), createFolder: vi.fn() }))
 let root: Root
 let container: HTMLDivElement
 let opener: HTMLButtonElement
@@ -173,7 +166,6 @@ it('names Settings and labels/describes custom CSS without changing its live val
         onShowFavicons={vi.fn()}
         onSingleClickRead={vi.fn()}
         onDimBoilerplate={vi.fn()}
-        onLogout={vi.fn()}
         onClose={vi.fn()}
       />,
     ),
@@ -206,7 +198,14 @@ it('preserves Add feed/folder submission, busy, errors and switch focus', async 
   const created = vi.fn()
   await act(async () =>
     root.render(
-      <AddModal settings={settings} folders={[]} onClose={vi.fn()} onCreated={created} />,
+      <AddModal
+        mutate={async (write) => {
+          await write()
+        }}
+        folders={[]}
+        onClose={vi.fn()}
+        onCreated={created}
+      />,
     ),
   )
   expect(name()).toBe('Add')
@@ -216,7 +215,7 @@ it('preserves Add feed/folder submission, busy, errors and switch focus', async 
   })
   await input(url, 'https://example.com/feed')
   await submit()
-  expect(createFeed).toHaveBeenCalledWith(settings, 'https://example.com/feed', null, undefined)
+  expect(createFeed).toHaveBeenCalledWith('https://example.com/feed', null)
   expect(button('Adding…').disabled).toBe(true)
   await submit()
   expect(createFeed).toHaveBeenCalledOnce()
@@ -228,155 +227,8 @@ it('preserves Add feed/folder submission, busy, errors and switch focus', async 
   expect(document.activeElement).toBe(folder)
   await input(folder, 'New folder')
   await submit()
-  expect(createFolder).toHaveBeenCalledWith(settings, 'New folder')
+  expect(createFolder).toHaveBeenCalledWith('New folder')
   expect(created).toHaveBeenCalledWith('folder')
   expect(folder.value).toBe('')
   expect(document.querySelector('.ok')!.textContent).toBe('Folder created.')
-})
-
-it('submits optional feed credentials separately, locks busy controls and clears them after success', async () => {
-  const request = pending()
-  vi.mocked(createFeed).mockReturnValue(request.promise as never)
-  const stored = vi.spyOn(Storage.prototype, 'setItem')
-  const created = vi.fn()
-  await act(async () =>
-    root.render(
-      <AddModal
-        settings={settings}
-        folders={[{ id: 9, parentId: null, name: 'Private feeds', opened: true }]}
-        onClose={vi.fn()}
-        onCreated={created}
-      />,
-    ),
-  )
-  await input(document.querySelector('input[type=url]')!, 'https://example.com/private.rss')
-  const toggle = document.querySelector<HTMLInputElement>('input[type=checkbox]')!
-  expect(document.querySelector('input[type=password]')).toBeNull()
-  await click(toggle)
-  const user = document.querySelector<HTMLInputElement>('input[type=text]')!
-  const password = document.querySelector<HTMLInputElement>('input[type=password]')!
-  expect(user.closest('label')?.textContent).toBe('Feed username')
-  expect(password.closest('label')?.textContent).toBe('Feed password')
-  await input(user, 'private-reader')
-  await input(password, ' secret:päss ')
-  await act(async () => {
-    document
-      .querySelector<HTMLElement>('[role="combobox"]')!
-      .dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-  })
-  await act(async () => {
-    Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
-      .find((option) => option.textContent === 'Private feeds')!
-      .click()
-  })
-  await submit()
-  expect(createFeed).toHaveBeenCalledWith(settings, 'https://example.com/private.rss', 9, {
-    user: 'private-reader',
-    password: ' secret:päss ',
-  })
-  expect(user.disabled).toBe(true)
-  expect(password.disabled).toBe(true)
-  expect(button('Folder').getAttribute('aria-disabled')).toBe('true')
-  await click(button('Folder'))
-  expect(document.querySelector('input[type=url]')).not.toBeNull()
-  await submit()
-  expect(createFeed).toHaveBeenCalledOnce()
-  await act(async () => request.resolve())
-  expect(created).toHaveBeenCalledWith('feed')
-  expect(toggle.checked).toBe(false)
-  expect(document.querySelector('input[type=password]')).toBeNull()
-  await click(toggle)
-  expect(document.querySelector<HTMLInputElement>('input[type=text]')!.value).toBe('')
-  expect(document.querySelector<HTMLInputElement>('input[type=password]')!.value).toBe('')
-  expect(stored).not.toHaveBeenCalled()
-})
-
-it('retains feed credentials for retry but clears them when disabled, switching tabs or reopening', async () => {
-  vi.mocked(createFeed).mockRejectedValue(new Error('Feed failed'))
-  const render = () =>
-    act(async () =>
-      root.render(
-        <AddModal settings={settings} folders={[]} onClose={vi.fn()} onCreated={vi.fn()} />,
-      ),
-    )
-  await render()
-  const fillCredentials = async () => {
-    await click(document.querySelector<HTMLInputElement>('input[type=checkbox]')!)
-    await input(document.querySelector('input[type=text]')!, 'private-reader')
-    await input(document.querySelector('input[type=password]')!, 'secret')
-  }
-  const expectEmpty = async () => {
-    await click(document.querySelector<HTMLInputElement>('input[type=checkbox]')!)
-    expect(document.querySelector<HTMLInputElement>('input[type=text]')!.value).toBe('')
-    expect(document.querySelector<HTMLInputElement>('input[type=password]')!.value).toBe('')
-  }
-  await input(document.querySelector('input[type=url]')!, 'https://example.com/private.rss')
-  await fillCredentials()
-  await submit()
-  expect(document.querySelector('.error')!.textContent).toBe('Feed failed')
-  expect(document.querySelector<HTMLInputElement>('input[type=password]')!.value).toBe('secret')
-  await click(document.querySelector<HTMLInputElement>('input[type=checkbox]')!)
-  await expectEmpty()
-  await input(document.querySelector('input[type=password]')!, 'secret-again')
-  await click(button('Folder'))
-  await click(button('Feed'))
-  await expectEmpty()
-  await input(document.querySelector('input[type=password]')!, 'secret-before-close')
-  await act(async () => root.render(null))
-  await render()
-  await expectEmpty()
-})
-
-it('explains the proxy limitation without blocking ordinary remote subscriptions', async () => {
-  const remoteSettings = { ...settings, baseUrl: 'https://other-cloud.example/nextcloud' }
-  vi.mocked(createFeed).mockResolvedValue({ feeds: [] })
-  await act(async () =>
-    root.render(
-      <AddModal settings={remoteSettings} folders={[]} onClose={vi.fn()} onCreated={vi.fn()} />,
-    ),
-  )
-  const toggle = document.querySelector<HTMLInputElement>('input[type=checkbox]')!
-  expect(toggle.disabled).toBe(true)
-  expect(document.getElementById(toggle.getAttribute('aria-describedby')!)?.textContent).toContain(
-    'ordinary feeds can still be added',
-  )
-  await input(document.querySelector('input[type=url]')!, 'https://example.com/feed')
-  await submit()
-  expect(createFeed).toHaveBeenCalledWith(
-    remoteSettings,
-    'https://example.com/feed',
-    null,
-    undefined,
-  )
-})
-
-it('preserves feed toggle busy/rollback/success and restores its persistent row instead of the removed menu', async () => {
-  opener.dataset.feedId = '42'
-  const menuItem = document.createElement('button')
-  document.body.append(menuItem)
-  menuItem.focus()
-  const request = pending()
-  vi.mocked(setFeedFullText).mockReturnValue(request.promise)
-  const changed = vi.fn()
-  await act(async () =>
-    root.render(
-      <FeedSettingsModal feed={feed} settings={settings} onClose={vi.fn()} onChanged={changed} />,
-    ),
-  )
-  menuItem.remove()
-  expect(name()).toBe('Feed settings — Example')
-  const checkbox = document.querySelector<HTMLInputElement>('input')!
-  await click(checkbox)
-  expect(checkbox.checked).toBe(true)
-  expect(checkbox.disabled).toBe(true)
-  expect(setFeedFullText).toHaveBeenCalledWith(settings, 42, true)
-  await act(async () => request.reject(new Error('Write failed')))
-  expect(checkbox.checked).toBe(false)
-  expect(checkbox.disabled).toBe(false)
-  expect(document.querySelector('.error')!.textContent).toBe('Write failed')
-  vi.mocked(setFeedFullText).mockResolvedValue(undefined)
-  await click(checkbox)
-  expect(changed).toHaveBeenCalledOnce()
-  await act(async () => root.render(null))
-  expect(document.activeElement).toBe(opener)
 })

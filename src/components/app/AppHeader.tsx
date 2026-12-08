@@ -69,7 +69,7 @@ export default function AppHeader({
         )}
         <IconButton
           className={`add-btn sync${syncing ? ' syncing' : ''}`}
-          title={`Refresh now — re-sync newest items, feeds and folders (${poolLength} local)`}
+          title={`Refresh now — sync with the native API (${poolLength} local)`}
           onClick={onSync}
         >
           <Spinner />

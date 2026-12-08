@@ -1,18 +1,16 @@
 import type { NewsFeed, NewsItem } from './api/types'
-import { rarityMultipliers, rarityStats, type RarityInfo } from './rarity'
+import { compareByPublication, rarityMultipliers, rarityStats, type RarityInfo } from './rarity'
 import { filterView } from './selectors'
 import type { ShowMode, SortMode, View } from './views'
 
 interface AppViewModelInput {
   pool: NewsItem[]
   feeds: Map<number, NewsFeed>
-  cursors: Map<number, number>
+  moreServer: boolean
   view: View
   showMode: ShowMode
   sortMode: SortMode
   selectedId: number | null
-  unreadDrained: Set<string>
-  unreadProbing: boolean
 }
 
 export interface AppViewModel {
@@ -23,7 +21,6 @@ export interface AppViewModel {
   rarityStats: Map<number, RarityInfo>
   moreServer: boolean
   drained: boolean
-  unreadProbing: boolean
   viewKey: string
 }
 
@@ -31,13 +28,11 @@ export interface AppViewModel {
 export function buildAppViewModel({
   pool,
   feeds,
-  cursors,
+  moreServer,
   view,
   showMode,
   sortMode,
   selectedId,
-  unreadDrained,
-  unreadProbing: probeInFlight,
 }: AppViewModelInput): AppViewModel {
   const feedOfFolder = new Map<number, Set<number>>()
   for (const feed of feeds.values()) {
@@ -46,20 +41,6 @@ export function buildAppViewModel({
     if (!members) feedOfFolder.set(feed.folderId, (members = new Set()))
     members.add(feed.id)
   }
-
-  let scope: number[]
-  if (view.kind === 'feed') scope = [view.id]
-  else if (view.kind === 'folder') scope = [...(feedOfFolder.get(view.id) ?? [])]
-  else scope = [...cursors.keys()]
-
-  const liveCount = scope.filter((feedId) => (cursors.get(feedId) ?? -1) >= 0).length
-  const isUnreadScope = view.kind === 'feed' || view.kind === 'folder'
-  const scopeKey = isUnreadScope ? `${view.kind}:${view.id}` : ''
-  const unreadScopeProbed = showMode === 'unread' && isUnreadScope && unreadDrained.has(scopeKey)
-  const moreServer = unreadScopeProbed ? false : liveCount > 0
-  const drained = unreadScopeProbed || scope.length === 0 || liveCount === 0
-  const unreadProbing =
-    showMode === 'unread' && isUnreadScope && probeInFlight && moreServer && !drained
 
   const rarity = sortMode === 'rarity' ? rarityMultipliers(pool) : undefined
   const stats = rarityStats(pool)
@@ -74,7 +55,7 @@ export function buildAppViewModel({
     ? (() => {
         const recent = pool
           .filter((item) => item.feedId === selected.feedId)
-          .sort((a, b) => (b.pubDate ?? 0) - (a.pubDate ?? 0))
+          .sort(compareByPublication)
           .slice(0, 5)
         if (!recent.some((item) => item.id === selected.id)) recent.push(selected)
         return recent.map((item) => item.body)
@@ -91,8 +72,7 @@ export function buildAppViewModel({
     recentBodies,
     rarityStats: stats,
     moreServer,
-    drained,
-    unreadProbing,
+    drained: !moreServer,
     viewKey,
   }
 }

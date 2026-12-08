@@ -13,9 +13,6 @@ import {
 const mocks = vi.hoisted(() => ({ store: null as AppData | null }))
 vi.mock('./hooks', () => ({ useStore: () => mocks.store! }))
 vi.mock('./components/feed/Sidebar', () => ({ Sidebar: () => null }))
-vi.mock('./settings', () => ({
-  loadSettings: () => ({ user: 'fixture', appPassword: 'fixture', baseUrl: '' }),
-}))
 vi.mock('./hooks/useThemePreferences', () => ({
   default: () => ({
     articleCssMode: 'default',
@@ -34,6 +31,7 @@ const item = (id: number): NewsItem =>
     title: `Story ${id}`,
     url: `https://fixture.invalid/${id}`,
     body: '<p>Safe excerpt</p>',
+    contentLoaded: true,
     intro: null,
     unread: true,
     starred: false,
@@ -72,18 +70,18 @@ beforeEach(() => {
   mocks.store = {
     ready: true,
     pool: Array.from({ length: 120 }, (_, i) => item(i + 1)),
-    feeds: new Map([[1, { id: 1, title: 'Feed', fullTextEnabled: false } as NewsFeed]]),
+    feeds: new Map([[1, { id: 1, title: 'Feed', folderId: null } as NewsFeed]]),
     folders: [],
-    cursors: new Map([[1, 1]]),
-    unreadDrained: new Set(),
-    unreadProbing: false,
+    resetCount: 0,
+    epoch: 'fixture',
+    moreServer: true,
     loadMore: vi.fn(),
     actions: {
       setRead: vi.fn(async () => {}),
       setStar: vi.fn(async () => {}),
-      extractFulltext: vi.fn(async () => {}),
+      openArticle: vi.fn(async () => {}),
       clearError: vi.fn(),
-      syncNow: vi.fn(async () => {}),
+      syncNow: vi.fn(async () => true),
     },
   } as unknown as AppData
   container = document.createElement('div')
@@ -153,10 +151,10 @@ it('rebuilds newspaper positions after manual reload settles, not while clearing
   mocks.store!.pool = mocks.store!.pool.filter((story) => story.id !== 120)
   await render()
   expect(container.querySelector('.newspaper-lead')).toBeNull()
-  let finish!: () => void
+  let finish!: (ok: boolean) => void
   mocks.store!.actions.syncNow = vi.fn(
     () =>
-      new Promise<void>((resolve) => {
+      new Promise<boolean>((resolve) => {
         finish = resolve
       }),
   )
@@ -166,7 +164,7 @@ it('rebuilds newspaper positions after manual reload settles, not while clearing
   mocks.store!.pool = [...mocks.store!.pool, item(121)]
   await render()
   expect(container.querySelector('.newspaper-lead')).toBeNull()
-  await act(async () => finish())
+  await act(async () => finish(true))
   expect(
     container.querySelector('.newspaper-lead [data-story-id]')?.getAttribute('data-story-id'),
   ).toBe('121')
@@ -186,10 +184,10 @@ it('keeps standard list rendering intact when manually reloading', async () => {
 it('does not reset a different newspaper view when an earlier reload completes', async () => {
   await render()
   await selectNewspaper()
-  let finish!: () => void
+  let finish!: (ok: boolean) => void
   mocks.store!.actions.syncNow = vi.fn(
     () =>
-      new Promise<void>((resolve) => {
+      new Promise<boolean>((resolve) => {
         finish = resolve
       }),
   )
@@ -199,7 +197,7 @@ it('does not reset a different newspaper view when an earlier reload completes',
     window.dispatchEvent(new PopStateEvent('popstate'))
   })
   const otherView = newspaperScroll()
-  await act(async () => finish())
+  await act(async () => finish(true))
   expect(newspaperScroll()).toBe(otherView)
 })
 
@@ -221,13 +219,12 @@ it('loads the saved newspaper mode on a narrow window and preserves the open rea
   expect(localStorage.getItem('dripfeed.presentation')).toBe('newspaper')
 })
 
-it('requires explicit URL selection to mount/extract; returns scroll, chunks and focus without hidden paging', async () => {
+it('requires explicit URL selection to mount the reader; returns scroll, chunks and focus without hidden paging', async () => {
   localStorage.setItem('dripfeed.presentation', 'newspaper')
-  mocks.store!.feeds.get(1)!.fullTextEnabled = true
   await render()
   expect(container.querySelector('iframe')).toBeNull()
   expect(container.querySelector('[aria-label="Back"]')).toBeNull()
-  expect(mocks.store!.actions.extractFulltext).not.toHaveBeenCalled()
+  expect(mocks.store!.actions.openArticle).not.toHaveBeenCalled()
   expect(mocks.store!.actions.setRead).not.toHaveBeenCalled()
   const storyIds = () =>
     [...newspaper().querySelectorAll('[data-story-id]')].map((node) =>
@@ -267,9 +264,8 @@ it('requires explicit URL selection to mount/extract; returns scroll, chunks and
   const frontUrl = location.search
   newspaperScroll().scrollTop = 900
   await click('[data-story-id="120"]')
-  expect(location.search).toContain('item=120')
+  expect(location.search).toContain('nativeItem=120')
   expect(container.querySelector('iframe')).not.toBeNull()
-  expect(mocks.store!.actions.extractFulltext).toHaveBeenCalledTimes(1)
   expect(document.activeElement?.tagName).toBe('H2')
   expect(document.activeElement?.textContent).toBe('Story 120')
   expect(container.querySelector('[aria-label="Back"]')).toBeNull()
@@ -282,7 +278,6 @@ it('requires explicit URL selection to mount/extract; returns scroll, chunks and
   expect(disconnected).toHaveBeenCalled()
   const header = document.activeElement!.parentElement!
   expect(header.querySelector('[aria-label="Star"]')).not.toBeNull()
-  expect(header.querySelector('[aria-label^="Extract full article"]')).not.toBeNull()
   expect(header.querySelector('[aria-label="Mark read"]')).not.toBeNull()
   // Exercise useUrlState's real history/popstate wiring, not an app-only close action.
   await act(async () => {
@@ -400,7 +395,7 @@ it('does not reclaim focus after navigation or focus moving to app chrome or a m
 
 it('honors deep links/popstate and never opens a fallback for an unavailable explicit newspaper item', async () => {
   localStorage.setItem('dripfeed.presentation', 'newspaper')
-  window.history.replaceState(null, '', '/?view=all&item=25')
+  window.history.replaceState(null, '', '/?view=all&nativeItem=25')
   await render()
   expect(container.querySelector('iframe')).not.toBeNull()
   await act(async () => {
@@ -409,11 +404,11 @@ it('honors deep links/popstate and never opens a fallback for an unavailable exp
   })
   expect(container.querySelector('iframe')).toBeNull()
   await act(async () => {
-    history.replaceState(null, '', '/?view=all&item=99999')
+    history.replaceState(null, '', '/?view=all&nativeItem=99999')
     window.dispatchEvent(new PopStateEvent('popstate'))
   })
   expect(container.querySelector('iframe')).toBeNull()
-  expect(newspaperScroll().parentElement?.className).not.toBe('hidden')
+  expect(mocks.store!.actions.openArticle).toHaveBeenCalledWith(99999)
 })
 
 it('bounds actual deep URL and hidden popstate selections without a Back control', async () => {
@@ -465,7 +460,7 @@ it('bounds actual deep URL and hidden popstate selections without a Back control
   })
   localStorage.setItem('dripfeed.presentation', 'newspaper')
   mocks.store!.pool = Array.from({ length: 10_000 }, (_, i) => item(i + 1))
-  history.replaceState(null, '', '/?view=all&item=25')
+  history.replaceState(null, '', '/?view=all&nativeItem=25')
   await render()
   const headlines = () => newspaper().querySelectorAll('[data-story-id]')
   expect(headlines().length).toBeLessThanOrEqual(250)
@@ -475,7 +470,7 @@ it('bounds actual deep URL and hidden popstate selections without a Back control
   expect(document.activeElement?.textContent).toBe('Story 25')
   expect(container.querySelector('[aria-label="Back"]')).toBeNull()
   await act(async () => {
-    history.replaceState(null, '', '/?view=all&item=5000')
+    history.replaceState(null, '', '/?view=all&nativeItem=5000')
     window.dispatchEvent(new PopStateEvent('popstate'))
   })
   expect(document.activeElement?.textContent).toBe('Story 5000')

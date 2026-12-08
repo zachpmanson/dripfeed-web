@@ -11,7 +11,7 @@ const { chromium } = await import(
 )
 const artifacts = process.env.TEST_ARTIFACT_DIR
 const evidence = { checks: [], errors: [], blockedRequests: [], layouts: [] }
-// Mock at module boundaries, never forward writes or extraction GETs to News.
+// Mock at module boundaries, never forward requests to the Go API.
 const server = await createServer({
   plugins: [
     {
@@ -19,18 +19,23 @@ const server = await createServer({
       enforce: 'pre',
       resolveId(source, importer) {
         if (!importer?.includes('/src/components/feed/')) return
-        if (source === '../../api/news') return '\0fixture-news'
-        if (source === '../../actions') return '\0fixture-actions'
+        if (source === '../../api/native') return '\0fixture-native'
         if (source === '../../utils' && importer.includes('FeedContextMenu'))
           return '\0fixture-copy'
       },
       load(id) {
         const exports =
-          id === '\0fixture-news'
-            ? ['createFeed', 'createFolder', 'deleteFeed', 'moveFeed', 'renameFeed', 'renameFolder']
-            : id === '\0fixture-actions'
-              ? ['markFeedAllRead', 'setFeedFullText']
-              : null
+          id === '\0fixture-native'
+            ? [
+                'createFeed',
+                'createFolder',
+                'deleteFeed',
+                'moveFeed',
+                'renameFeed',
+                'renameFolder',
+                'deleteFolder',
+              ]
+            : null
         if (exports)
           return exports
             .map((name) => `export const ${name}=(...args)=>window.fixtureWrite('${name}',args);`)
@@ -52,7 +57,7 @@ try {
   await context.route('**/*', (route) => {
     const request = route.request(),
       url = new URL(request.url())
-    if (url.origin === origin && !url.pathname.startsWith('/apps') && request.method() === 'GET')
+    if (url.origin === origin && !url.pathname.startsWith('/api') && request.method() === 'GET')
       return route.continue()
     evidence.blockedRequests.push(request.url())
     return route.abort()
@@ -80,8 +85,8 @@ try {
     })
   const waitAbsent = async (locator) => locator.waitFor({ state: 'detached' })
   await reset()
-  await page.evaluate(() => fetch('/apps/news/api/v1-3/items/fixture/fulltext').catch(() => {}))
-  assert.equal(evidence.blockedRequests.length, 1, 'extraction GET blocked before Vite proxy')
+  await page.evaluate(() => fetch('/api/v1/bootstrap').catch(() => {}))
+  assert.equal(evidence.blockedRequests.length, 1, 'API GET blocked before Vite proxy')
 
   // Real row trigger, keyboard anchors and managed submenu ownership.
   await openMenu()
@@ -94,7 +99,7 @@ try {
   await assertFocus('[role="menuitem"]')
   assert.equal(
     await page.evaluate(() => document.activeElement.textContent.trim()),
-    'Mark all as read',
+    'Move to folder…',
   )
   await page.keyboard.press('End')
   assert.equal(
@@ -137,17 +142,19 @@ try {
   // Deferred mutation: duplicate guards, visible failure, retry, exact payload.
   await page.evaluate(() => (fixtureLog.mode = 'pending'))
   await openMenu()
-  await item('Mark all as read').click()
+  page.once('dialog', (dialog) => dialog.accept())
+  await item('Delete').click()
   await page.keyboard.press('Enter')
   assert.equal(await page.evaluate(() => fixtureLog.writes.length), 1)
   await page.evaluate(() => fixtureLog.pending.shift()(true))
   await page.getByRole('alert').filter({ hasText: 'Fixture write failed' }).waitFor()
   await page.evaluate(() => (fixtureLog.mode = 'resolve'))
-  await item('Mark all as read').click()
+  page.once('dialog', (dialog) => dialog.accept())
+  await item('Delete').click()
   await waitAbsent(rootMenu())
   assert.equal(await page.evaluate(() => fixtureLog.writes.length), 2)
   assert.equal(await page.evaluate(() => fixtureLog.changes), 1)
-  assert.equal(await page.evaluate(() => fixtureLog.writes[0].args[1]), 42)
+  assert.equal(await page.evaluate(() => fixtureLog.writes[0].args[0]), 42)
 
   await openMenu()
   await item('Move to folder…').hover()
@@ -155,7 +162,7 @@ try {
   await destination.waitFor()
   await destination.click()
   await waitAbsent(rootMenu())
-  assert.equal(await page.evaluate(() => fixtureLog.writes.at(-1).args[2]), 1)
+  assert.equal(await page.evaluate(() => fixtureLog.writes.at(-1).args[1]), 1)
   // Native prompt and confirm remain native and cancellation does not write.
   const beforeCancel = await page.evaluate(() => fixtureLog.writes.length)
   page.once('dialog', (dialog) => dialog.dismiss())
@@ -167,7 +174,7 @@ try {
   assert.equal(await page.evaluate(() => fixtureLog.writes.length), beforeCancel)
   await page.keyboard.press('Escape')
   evidence.checks.push(
-    'Outside click consumed; deferred mark-read guards/errors/retry; numeric move payload; unchanged native prompt/confirm cancel',
+    'Outside click consumed; deferred deletion guards/errors/retry; numeric move payload; unchanged native prompt/confirm cancel',
   )
 
   // Copy acknowledgement and old lifetime isolation, including same-feed reopen.
@@ -198,7 +205,8 @@ try {
   // Mutation completion from a dismissed instance must not dismiss its replacement.
   await page.evaluate(() => (fixtureLog.mode = 'pending'))
   await openMenu()
-  await item('Mark all as read').click()
+  page.once('dialog', (dialog) => dialog.accept())
+  await item('Delete').click()
   await page.keyboard.press('Escape')
   await openMenu()
   await page.evaluate(() => fixtureLog.pending.shift()(false))
@@ -211,7 +219,8 @@ try {
 
   await page.evaluate(() => (fixtureLog.mode = 'pending'))
   await openMenu()
-  await item('Mark all as read').click()
+  page.once('dialog', (dialog) => dialog.accept())
+  await item('Delete').click()
   await page.keyboard.press('Escape')
   const otherRow = page.locator('[data-feed-id="43"]')
   await otherRow.scrollIntoViewIfNeeded()
@@ -235,39 +244,6 @@ try {
     'Different-feed reopening also isolates late write rejection; no leaked error or stale dismissal',
   )
 
-  // Pointer and keyboard handoffs survive menu disposal and replacement row nodes.
-  for (const keyboard of [false, true]) {
-    await reset()
-    await openMenu(keyboard)
-    if (keyboard) {
-      await item('Feed settings…').focus()
-      await page.keyboard.press('Enter')
-    } else await item('Feed settings…').click()
-    const dialog = page.getByRole('dialog', { name: 'Feed settings — Example feed' })
-    await dialog.waitFor()
-    await page.waitForTimeout(100)
-    await assertFocus('.app-dialog button')
-    await page.evaluate(() => {
-      window.oldRow = document.querySelector('[data-feed-id="42"]')
-      fixtureReplaceRow()
-    })
-    assert.equal(await page.evaluate(() => oldRow.isConnected), false)
-    await page.keyboard.press('Escape')
-    await waitAbsent(dialog)
-    await assertFocus('[data-feed-id="42"]')
-    assert.equal(await rootMenu().count(), 0)
-  }
-  await openMenu()
-  await item('Feed settings…').click()
-  await page.getByRole('dialog').waitFor()
-  await page.evaluate(() => fixtureRemoveRow())
-  await page.keyboard.press('Escape')
-  await waitAbsent(page.getByRole('dialog'))
-  await assertFocus('[data-feed-focus-fallback]')
-  evidence.checks.push(
-    'Pointer/keyboard menu → independent settings → replaced persistent row; removed row returns to connected sidebar fallback; no focus theft or double Escape',
-  )
-
   for (const removal of ['collapse', 'folder']) {
     await reset()
     await page.evaluate(() => fixtureReplaceRow())
@@ -279,7 +255,7 @@ try {
     await waitAbsent(rootMenu())
     await assertFocus('[data-feed-focus-fallback]')
     assert.equal(await row().count(), 0, 'open grouped trigger really removed')
-    await page.evaluate(() => localStorage.removeItem('dripfeed.folders.collapsed'))
+    await page.evaluate(() => localStorage.removeItem('dripfeed.native.folders.collapsed'))
   }
   for (const target of ['root', 'submenu']) {
     await reset()
@@ -347,7 +323,7 @@ try {
   assert.equal(await settingsButton.getAttribute('title'), null)
   await page.keyboard.press('Escape')
   await settingsButton.click()
-  for (const label of ['Show favicons', 'Mark as read on single click', 'Dim Boilerplate Text']) {
+  for (const label of ['Show feed icons', 'Mark as read on single click', 'Dim Boilerplate Text']) {
     const checkbox = page.getByRole('checkbox', { name: label })
     await checkbox.focus()
     await page.keyboard.press('Space')
@@ -385,20 +361,12 @@ try {
   await page.keyboard.press('Escape')
   await add.waitFor()
   await page.getByLabel('URL', { exact: true }).fill('https://fixture.invalid/new')
-  await page.getByLabel('Use HTTP Basic Auth').check()
-  await page.getByLabel('Feed username', { exact: true }).fill('fixture-user')
-  await page.getByLabel('Feed password', { exact: true }).fill('fixture-password')
   await page.getByRole('tab', { name: 'Feed', exact: true }).focus()
   await page.keyboard.press('ArrowRight')
   await page.keyboard.press('Enter')
   await page.getByLabel('Name', { exact: true }).waitFor()
   await assertFocus('input[type="text"]')
   await page.getByRole('tab', { name: 'Feed', exact: true }).click()
-  assert.equal(
-    await page.getByLabel('Feed password', { exact: true }).count(),
-    0,
-    'keyboard Folder cleared credentials',
-  )
   await assertFocus('input[type="url"]')
   await page.evaluate(() => (fixtureLog.mode = 'pending'))
   await page.getByRole('button', { name: 'Add feed', exact: true }).click()
@@ -409,7 +377,7 @@ try {
   await page.getByRole('tab', { name: 'Folder', exact: true }).click({ force: true })
   assert.equal(await page.getByLabel('URL', { exact: true }).count(), 1)
   assert.equal(
-    await page.evaluate(() => fixtureLog.writes.at(-1).args[2]),
+    await page.evaluate(() => fixtureLog.writes.at(-1).args[1]),
     1,
     'destination stays numeric',
   )
@@ -423,7 +391,7 @@ try {
   await page.keyboard.press('Escape')
   await waitAbsent(add)
   evidence.checks.push(
-    'Typed header/destination Select; modal listbox Escape/layering; typed 0/false mandatory radios; Tooltip label/focus; strict boolean Checkboxes; keyboard Folder auth clearing/focus/busy',
+    'Typed header/destination Select; modal listbox Escape/layering; typed 0/false mandatory radios; Tooltip label/focus; strict boolean Checkboxes; keyboard Folder/focus/busy',
   )
 
   // External Toast state replaces, persists beyond default timeout, and never steals focus.
@@ -445,7 +413,8 @@ try {
   // Folder context menu: persistent trigger, rename retry and Add handoff.
   await reset()
   const folderRow = () => page.locator('[data-folder-id="1"]')
-  const folderMenu = () => page.getByRole('menu', { name: 'Actions for folder Destination', exact: true })
+  const folderMenu = () =>
+    page.getByRole('menu', { name: 'Actions for folder Destination', exact: true })
   const openFolder = async (keyboard = false) => {
     await folderRow().scrollIntoViewIfNeeded()
     if (keyboard) {
@@ -455,7 +424,11 @@ try {
     await folderMenu().waitFor()
   }
   await openFolder()
-  assert.equal(await page.evaluate(() => fixtureLog.selected), 0, 'folder right-click does not select')
+  assert.equal(
+    await page.evaluate(() => fixtureLog.selected),
+    0,
+    'folder right-click does not select',
+  )
   assert.equal(await folderRow().locator('button').count(), 0)
   page.once('dialog', (dialog) => dialog.dismiss())
   await item('Rename').click()
@@ -472,20 +445,27 @@ try {
   await item('Rename').click()
   await waitAbsent(folderMenu())
   assert.deepEqual(await page.evaluate(() => fixtureLog.writes.at(-1)), {
-    kind: 'renameFolder', args: [{ baseUrl: '', user: 'fixture', appPassword: 'fixture' }, 1, 'Renamed folder'],
+    kind: 'renameFolder',
+    args: [1, 'Renamed folder'],
   })
   await assertFocus('[data-folder-id="1"]')
   for (const keyboard of [false, true]) {
     await openFolder(keyboard)
     if (keyboard) {
-      await page.keyboard.press('End')
+      await item('Add feed…').focus()
       await page.keyboard.press('Enter')
     } else await item('Add feed…').click()
     const dialog = page.getByRole('dialog', { name: 'Add', exact: true })
     await dialog.waitFor()
     await waitAbsent(folderMenu())
     await assertFocus('.app-dialog input[type="url"]')
-    assert.equal(await dialog.getByRole('combobox', { name: 'Destination folder' }).textContent().then(text => text.includes('Destination')), true)
+    assert.equal(
+      await dialog
+        .getByRole('combobox', { name: 'Destination folder' })
+        .textContent()
+        .then((text) => text.includes('Destination')),
+      true,
+    )
     await page.keyboard.press('Escape')
     await waitAbsent(dialog)
     await assertFocus('[data-folder-id="1"]')
@@ -495,7 +475,10 @@ try {
   await page.locator('.app-dialog input[type="url"]').fill('https://fixture.invalid/new-feed')
   await page.getByRole('button', { name: 'Add feed', exact: true }).click()
   await waitAbsent(page.getByRole('dialog', { name: 'Add', exact: true }))
-  assert.deepEqual(await page.evaluate(() => fixtureLog.writes.at(-1).args.slice(1)), ['https://fixture.invalid/new-feed', 1, undefined])
+  assert.deepEqual(await page.evaluate(() => fixtureLog.writes.at(-1).args), [
+    'https://fixture.invalid/new-feed',
+    1,
+  ])
   await assertFocus('[data-folder-id="1"]')
   assert.equal(await page.evaluate(() => fixtureLog.selected), 0)
   await page.evaluate(() => (fixtureLog.mode = 'pending'))
@@ -509,12 +492,17 @@ try {
   await item('Add feed…').click()
   await page.locator('.app-dialog input[type="url"]').fill('https://fixture.invalid/new-form')
   await page.evaluate(() => fixtureLog.pending.shift()(false))
-  assert.equal(await page.locator('.app-dialog input[type="url"]').inputValue(), 'https://fixture.invalid/new-form')
+  assert.equal(
+    await page.locator('.app-dialog input[type="url"]').inputValue(),
+    'https://fixture.invalid/new-form',
+  )
   await page.evaluate(() => fixtureRemoveFolder())
   await page.keyboard.press('Escape')
   await waitAbsent(page.getByRole('dialog', { name: 'Add', exact: true }))
   await assertFocus('[data-feed-focus-fallback]')
-  evidence.checks.push('Folder right-click/Shift+F10, native rename cancel/retry/trim/duplicate guard; pointer and keyboard Add with preselected destination, URL focus, mocked create, stale completion isolation and removed-folder focus fallback')
+  evidence.checks.push(
+    'Folder right-click/Shift+F10, native rename cancel/retry/trim/duplicate guard; pointer and keyboard Add with preselected destination, URL focus, mocked create, stale completion isolation and removed-folder focus fallback',
+  )
 
   // Both themes, narrow viewport, long scrolling submenu and larger font.
   for (const width of [360, 1000])

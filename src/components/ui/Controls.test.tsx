@@ -133,9 +133,7 @@ it('Collapsible keeps folder selection separate and delegates controlled disclos
     rarityStats: new Map(),
     menu: {
       folders: [],
-      settings: { baseUrl: '', user: 'fixture', appPassword: 'fixture' },
-      onChanged: vi.fn(),
-      onOpenSettings: vi.fn(),
+      mutate: async () => {},
     },
   }
   await act(async () => root.render(<FolderSection {...props} collapsed />))
@@ -191,7 +189,6 @@ it('Settings preference checkbox callbacks stay strictly boolean and labelled', 
         onShowFavicons={changed[0]}
         onSingleClickRead={changed[1]}
         onDimBoilerplate={changed[2]}
-        onLogout={vi.fn()}
         onClose={vi.fn()}
       />,
     )
@@ -242,7 +239,7 @@ it('header uses decorative Tabler chrome and retains refresh state and actions',
     )
   await act(async () => render(false))
   for (const [label, icon, action] of [
-    ['Refresh now — re-sync newest items, feeds and folders (42 local)', 'refresh', onSync],
+    ['Refresh now — sync with the native API (42 local)', 'refresh', onSync],
     ['Add feed or folder', 'plus', onAdd],
     ['Settings', 'settings', onSettings],
   ] as const) {

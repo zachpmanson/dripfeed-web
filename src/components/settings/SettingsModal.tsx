@@ -23,7 +23,6 @@ interface Props {
   onShowFavicons: (v: boolean) => void
   onSingleClickRead: (v: boolean) => void
   onDimBoilerplate: (v: boolean) => void
-  onLogout: () => void
   onClose: () => void
 }
 
@@ -42,12 +41,12 @@ export function SettingsModal({
   onShowFavicons,
   onSingleClickRead,
   onDimBoilerplate,
-  onLogout,
   onClose,
 }: Props) {
   const titleId = useId()
   const cssId = useId()
   const cssHintId = useId()
+  const boilerplateHintId = useId()
   const customOpen = articleCssMode === 'custom'
   return (
     <Dialog labelledBy={titleId} onClose={onClose}>
@@ -126,7 +125,7 @@ export function SettingsModal({
                 <IconCheck className="size-4" aria-hidden="true" />
               </Checkbox.Indicator>
             </Checkbox.Root>
-            Show favicons
+            Show feed icons
           </label>
         </div>
         <div className="setting-row">
@@ -143,10 +142,11 @@ export function SettingsModal({
             Mark as read on single click
           </label>
         </div>
-        <div className="setting-row">
-          <label className="setting-label checkbox">
+        <div className="flex flex-col gap-1">
+          <label className="setting-label checkbox self-start">
             <Checkbox.Root
               checked={dimBoilerplate}
+              aria-describedby={boilerplateHintId}
               onCheckedChange={(checked) => onDimBoilerplate(checked === true)}
               className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm border border-app-border bg-app-bg text-app-on-accent data-[checked]:bg-app-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-accent"
             >
@@ -156,6 +156,9 @@ export function SettingsModal({
             </Checkbox.Root>
             Dim Boilerplate Text
           </label>
+          <p id={boilerplateHintId} className="m-0 pl-6 text-xs text-app-muted">
+            Compares recent articles from the same feed that you’ve opened and are still cached.
+          </p>
         </div>
         <div className="setting-row">
           <a className="setting-label repo-link" href={REPO_URL} target="_blank" rel="noreferrer">
@@ -169,11 +172,6 @@ export function SettingsModal({
         </div>
         <div className="setting-row">
           <button onClick={() => downloadOpml(feeds, folders)}>Export OPML</button>
-        </div>
-        <div className="setting-row">
-          <button className="danger-btn" onClick={onLogout}>
-            Log out
-          </button>
         </div>
       </div>
     </Dialog>

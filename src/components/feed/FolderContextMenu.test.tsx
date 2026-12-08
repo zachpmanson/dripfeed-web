@@ -3,11 +3,11 @@ import { StrictMode, act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { FolderContextMenu } from './FolderContextMenu'
-import { renameFolder } from '../../api/news'
+import { renameFolder } from '../../api/native'
 
-vi.mock('../../api/news', () => ({ renameFolder: vi.fn() }))
-const settings = { baseUrl: '', user: 'fixture', appPassword: 'fixture' }
-const folder = { id: 9, name: 'Example', parentId: null, opened: true }
+vi.mock('../../api/native', () => ({ renameFolder: vi.fn() }))
+
+const folder = { id: 9, name: 'Example' }
 const changed = vi.fn(),
   addFeed = vi.fn(),
   select = vi.fn()
@@ -22,8 +22,10 @@ beforeEach(async () => {
       <StrictMode>
         <FolderContextMenu
           folder={folder}
-          settings={settings}
-          onChanged={changed}
+          mutate={async (write) => {
+            await write()
+            changed()
+          }}
           onAddFeed={addFeed}
         >
           <button data-folder-id="9" onClick={select}>
@@ -91,7 +93,7 @@ it('validates rename, retains errors for retry, trims names and refreshes once',
     .mockReturnValue(' New name ')
   vi.mocked(renameFolder)
     .mockRejectedValueOnce(new Error('Rename failed'))
-    .mockResolvedValue(undefined)
+    .mockResolvedValue({ id: 9, name: 'New name' })
   await open()
   for (let i = 0; i < 3; i++) await click(item('Rename'))
   expect(renameFolder).not.toHaveBeenCalled()
@@ -99,7 +101,7 @@ it('validates rename, retains errors for retry, trims names and refreshes once',
   expect(document.querySelector('[role="alert"]')?.textContent).toBe('Rename failed')
   expect(changed).not.toHaveBeenCalled()
   await click(item('Rename'))
-  expect(renameFolder).toHaveBeenLastCalledWith(settings, 9, 'New name')
+  expect(renameFolder).toHaveBeenLastCalledWith(9, 'New name')
   expect(changed).toHaveBeenCalledOnce()
   expect(document.querySelector('[role="menu"]')).toBeNull()
 })
@@ -108,15 +110,15 @@ it('blocks duplicate renames and add-feed while pending, isolates dismissed requ
   let resolve!: () => void
   vi.spyOn(window, 'prompt').mockReturnValue('New name')
   vi.mocked(renameFolder).mockReturnValue(
-    new Promise<void>((yes) => {
-      resolve = yes
+    new Promise<Awaited<ReturnType<typeof renameFolder>>>((yes) => {
+      resolve = () => yes({ id: 9, name: 'New name' })
     }),
   )
   await open()
   await click(item('Rename'))
   await click(item('Rename'))
   await click(item('Add feed…'))
-  expect(renameFolder).toHaveBeenCalledExactlyOnceWith(settings, 9, 'New name')
+  expect(renameFolder).toHaveBeenCalledExactlyOnceWith(9, 'New name')
   expect(addFeed).not.toHaveBeenCalled()
   await escape()
   await open()

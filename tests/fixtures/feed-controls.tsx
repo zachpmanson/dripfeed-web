@@ -10,7 +10,6 @@ import { IconButton } from '../../src/components/ui/IconButton'
 import type { NewsFeed } from '../../src/api/types'
 import '../../src/index.css'
 
-const settings = { baseUrl: '', user: 'fixture', appPassword: 'fixture' }
 const feed = {
   id: 42,
   title: 'Example feed',
@@ -18,12 +17,9 @@ const feed = {
   unreadCount: 3,
   url: 'https://fixture.invalid/feed',
   link: null,
-  fullTextEnabled: false,
 } as NewsFeed
 const folders = Array.from({ length: 35 }, (_, index) => ({
   id: index + 1,
-  parentId: null,
-  opened: true,
   name: index === 0 ? 'Destination' : `Folder ${index + 1} ${'long '.repeat(8)}`,
 }))
 const log = {
@@ -59,6 +55,10 @@ window.fixtureCopy = () => {
       ),
     )
   return Promise.resolve()
+}
+async function mutate(write: () => Promise<unknown>) {
+  await write()
+  log.changes++
 }
 function Fixture() {
   const [visibleFolders, setVisibleFolders] = useState(folders)
@@ -111,10 +111,9 @@ function Fixture() {
           items={[]}
           view={{ kind: 'feed', id: 42 }}
           onSelect={() => log.selected++}
-          settings={settings}
+          mutate={mutate}
           showFavicons={false}
           rarityStats={new Map()}
-          onMetaChanged={() => log.changes++}
         />
         <main className="min-w-0 flex-1 p-2">
           <button id="background" onClick={() => setClicks((n) => n + 1)}>
@@ -152,9 +151,9 @@ function Fixture() {
       {open === 'add' && (
         <AddModal
           folders={folders}
-          settings={settings}
+          mutate={mutate}
           onClose={() => setOpen('')}
-          onCreated={() => log.changes++}
+          onCreated={() => {}}
         />
       )}
       {(open === 'settings' || covered) && (
@@ -173,7 +172,6 @@ function Fixture() {
           onShowFavicons={(value) => preference(0, value)}
           onSingleClickRead={(value) => preference(1, value)}
           onDimBoilerplate={(value) => preference(2, value)}
-          onLogout={() => {}}
           onClose={() => (covered ? setCovered(false) : setOpen(''))}
         />
       )}

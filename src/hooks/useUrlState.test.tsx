@@ -53,7 +53,7 @@ describe('initial URL cleanup', () => {
     window.history.replaceState(
       { retained: true },
       '',
-      '/reader?view=feed&id=NaN&item=7&keep=yes#article',
+      '/reader?view=feed&nativeScope=NaN&nativeItem=7&keep=yes#article',
     )
     const length = window.history.length
     const push = vi.spyOn(window.history, 'pushState')
@@ -61,7 +61,7 @@ describe('initial URL cleanup', () => {
     await mount()
     expect(navigation.view).toEqual({ kind: 'all' })
     expect(navigation.selectedId).toBe(7)
-    expect(window.location.search).toBe('?view=all&item=7&keep=yes')
+    expect(window.location.search).toBe('?view=all&nativeItem=7&keep=yes')
     expect(window.location.hash).toBe('#article')
     expect(window.history.state).toEqual({ retained: true })
     expect(window.history.length).toBe(length)
@@ -70,18 +70,18 @@ describe('initial URL cleanup', () => {
   })
 
   it('replaces an invalid item without changing a valid view', async () => {
-    const params = new URLSearchParams({ view: 'folder', id: '2', item: '1.5' })
+    const params = new URLSearchParams({ view: 'folder', nativeScope: '2', nativeItem: '1.5' })
     window.history.replaceState(null, '', `/reader?${params}`)
     const push = vi.spyOn(window.history, 'pushState')
     await mount()
     expect(navigation.view).toEqual({ kind: 'folder', id: 2 })
     expect(navigation.selectedId).toBeNull()
-    expect(window.location.search).toBe('?view=folder&id=2')
+    expect(window.location.search).toBe('?view=folder&nativeScope=2')
     expect(push).not.toHaveBeenCalled()
   })
 
   it('does not rewrite an already canonical URL', async () => {
-    window.history.replaceState(null, '', '/reader?view=feed&id=1&item=2#top')
+    window.history.replaceState(null, '', '/reader?view=feed&nativeScope=1&nativeItem=2#top')
     const push = vi.spyOn(window.history, 'pushState')
     const replace = vi.spyOn(window.history, 'replaceState')
     await mount()
@@ -94,7 +94,11 @@ describe('initial URL cleanup', () => {
 
 describe('browser navigation', () => {
   it('pushes one entry per navigation and restores view/item on back and forward', async () => {
-    window.history.replaceState(null, '', '/reader?keep=yes&view=feed&id=1&item=10#top')
+    window.history.replaceState(
+      null,
+      '',
+      '/reader?keep=yes&view=feed&nativeScope=1&nativeItem=10#top',
+    )
     await mount()
     const length = window.history.length
     const push = vi.spyOn(window.history, 'pushState')
@@ -102,7 +106,7 @@ describe('browser navigation', () => {
       navigation.setView({ kind: 'folder', id: 2 })
       navigation.setSelectedId(null)
     })
-    expect(window.location.search).toBe('?keep=yes&view=folder&id=2')
+    expect(window.location.search).toBe('?keep=yes&view=folder&nativeScope=2')
     expect(push).toHaveBeenCalledOnce()
     await act(async () => navigation.setSelectedId(20))
     expect(push).toHaveBeenCalledTimes(2)
@@ -125,8 +129,12 @@ describe('browser navigation', () => {
   })
 
   it('cleans a malformed history entry without truncating forward history', async () => {
-    window.history.replaceState(null, '', '/reader?view=folder&id=Infinity&item=1.5&keep=yes#top')
-    window.history.pushState(null, '', '/reader?view=starred&item=30#next')
+    window.history.replaceState(
+      null,
+      '',
+      '/reader?view=folder&nativeScope=Infinity&nativeItem=1.5&keep=yes#top',
+    )
+    window.history.pushState(null, '', '/reader?view=starred&nativeItem=30#next')
     await mount()
     const length = window.history.length
     const push = vi.spyOn(window.history, 'pushState')
@@ -159,4 +167,18 @@ describe('browser navigation', () => {
     expect(push).toHaveBeenCalledTimes(2)
     expect(window.location.search).toBe('?view=starred')
   })
+})
+
+it('clears a rebuilt cache route and will not reopen IDs from older history entries', async () => {
+  window.history.replaceState(null, '', '/reader?view=feed&nativeScope=1&nativeItem=1')
+  await mount()
+  await act(async () => navigation.bindCache('old', false))
+  await act(async () => navigation.setSelectedId(2))
+  await act(async () => navigation.bindCache('new', true))
+  expect(navigation.selectedId).toBeNull()
+  expect(navigation.view).toEqual({ kind: 'all' })
+  await traverse('back')
+  expect(navigation.selectedId).toBeNull()
+  expect(navigation.view).toEqual({ kind: 'all' })
+  expect(window.history.state.dripfeedNativeEpoch).toBe('new')
 })

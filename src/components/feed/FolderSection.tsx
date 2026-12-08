@@ -39,12 +39,7 @@ export default function FolderSection({
   return (
     <Collapsible.Root className="folder" open={!collapsed} onOpenChange={() => onToggle(folder.id)}>
       <div className="folder-head flex items-center">
-        <FolderContextMenu
-          folder={folder}
-          settings={menu.settings}
-          onChanged={menu.onChanged}
-          onAddFeed={onAddFeed}
-        >
+        <FolderContextMenu folder={folder} mutate={menu.mutate} onAddFeed={onAddFeed}>
           <button
             data-folder-id={folder.id}
             className={`folder-name-btn ${sidebarItemClassName(selected, selected ? 'text-app-text' : 'text-app-muted', 'min-w-0 flex-1 gap-2')}`}
@@ -52,7 +47,11 @@ export default function FolderSection({
             onClick={onSelectFolder}
           >
             <span className="folder-name min-w-0 flex-1 truncate">{folder.name}</span>
-            {unread > 0 && <span className="count">{unread}</span>}
+            {unread > 0 && (
+              <span className="count" title="Loaded unread articles">
+                {unread}
+              </span>
+            )}
           </button>
         </FolderContextMenu>
         <span className="folder-right flex items-center">

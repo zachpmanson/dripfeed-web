@@ -11,18 +11,13 @@ function feed(id: number, folderId: number | null): NewsFeed {
     url: `https://example.com/feed/${id}?a=1&b=<two>&quote="&apostrophe='`,
     link: `https://example.com/${id}?a=1&b=<two>&quote="&apostrophe='`,
     faviconLink: null,
-    added: 0,
+
     unreadCount: 0,
-    ordering: 0,
-    pinned: false,
-    fullTextEnabled: false,
-    updateErrorCount: 0,
-    lastUpdateError: null,
   }
 }
 
 function folder(id: number, name = `Folder ${id}`): NewsFolder {
-  return { id, name, parentId: null, opened: true }
+  return { id, name }
 }
 
 function parseExport(feeds: NewsFeed[], folders: NewsFolder[]): Document {

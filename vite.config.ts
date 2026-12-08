@@ -41,13 +41,14 @@ export default defineConfig({
   },
   plugins: [react(), tailwindcss()],
   server: {
-    // Local dev against the real instance: proxy the News API same-origin so
-    // we never rely on CORS. Matches the production caddy layout.
+    host: '127.0.0.1',
+    strictPort: true,
     proxy: {
-      '/apps': {
-        target: 'https://nextcloud.zachmanson.com',
-        changeOrigin: true,
-        secure: true,
+      '^/api/v1(?:/|$)': {
+        target: 'http://127.0.0.1:8787',
+        configure(proxy) {
+          proxy.on('proxyReq', (req) => req.removeHeader('Authorization'))
+        },
       },
     },
   },

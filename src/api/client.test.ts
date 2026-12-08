@@ -1,110 +1,50 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { apiFetch, apiFetchSameOrigin, RateLimitCooldown } from './client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const settings = { baseUrl: 'https://cloud.example', user: 'reader', appPassword: 'password' }
+beforeEach(() => vi.resetModules())
+afterEach(() => vi.unstubAllGlobals())
 
-afterEach(() => {
-  vi.unstubAllGlobals()
+it('uses the fixed same-origin API and never builds an Authorization header', async () => {
+  const fake = vi.fn<typeof fetch>().mockResolvedValue(new Response('{}'))
+  vi.stubGlobal('fetch', fake)
+  const { request } = await import('./client')
+  await request('/articles/32', 'PATCH', { starred: true })
+  const [url, init] = fake.mock.calls[0]
+  expect(url).toBe('/api/v1/articles/32')
+  expect(init).toMatchObject({
+    credentials: 'same-origin',
+    redirect: 'error',
+    cache: 'no-store',
+    method: 'PATCH',
+    body: '{"starred":true}',
+  })
+  expect(new Headers(init?.headers).has('Authorization')).toBe(false)
+  expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json')
 })
 
-describe.each([
-  { name: 'apiFetch', request: apiFetch, baseUrl: settings.baseUrl },
-  { name: 'apiFetchSameOrigin', request: apiFetchSameOrigin, baseUrl: '' },
-])('$name Basic authentication', ({ request, baseUrl }) => {
-  const requestSettings = { ...settings, baseUrl }
-  it.each([
-    { user: 'reader@example.com+/%', appPassword: ' p@ss+word/%:with:colons ' },
-    { user: '读者é😀', appPassword: '密碼🔑:café+/%@' },
-  ])('encodes literal UTF-8 credentials for $user', async ({ user, appPassword }) => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await request({ ...requestSettings, user, appPassword }, '/items')
-
-    expect(fetchMock).toHaveBeenCalledOnce()
-    const headers = new Headers(fetchMock.mock.calls[0][1]?.headers)
-    const authorization = headers.get('Authorization')!
-    expect(authorization).toMatch(/^Basic /)
-    const bytes = Uint8Array.from(atob(authorization.slice(6)), (character) =>
-      character.charCodeAt(0),
+it('treats Caddy 401 differently from API conflict and stops API retries until reload', async () => {
+  const fake = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'not empty' }), { status: 409 }))
+    .mockResolvedValueOnce(
+      new Response('Unauthorized', {
+        status: 401,
+        headers: { 'WWW-Authenticate': 'Basic realm="Dripfeed"' },
+      }),
     )
-    expect(new TextDecoder('utf-8', { fatal: true }).decode(bytes)).toBe(`${user}:${appPassword}`)
-    expect(headers.has('Content-Type')).toBe(false)
+  vi.stubGlobal('fetch', fake)
+  const { SIGN_IN_PATH, needsSignIn, subscribeAuth, request } = await import('./client')
+  const listener = vi.fn()
+  const unsubscribe = subscribeAuth(listener)
+  await expect(request('/folders/1', 'DELETE')).rejects.toMatchObject({
+    status: 409,
+    message: 'not empty',
   })
-
-  it('preserves caller headers and content type without mutating them', async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }))
-    vi.stubGlobal('fetch', fetchMock)
-    const callerHeaders = new Headers({
-      'OCS-APIREQUEST': 'true',
-      'Content-Type': 'text/plain',
-      Authorization: 'old token',
-    })
-
-    await request(requestSettings, '/items', {
-      method: 'POST',
-      body: 'payload',
-      headers: callerHeaders,
-    })
-
-    const headers = new Headers(fetchMock.mock.calls[0][1]?.headers)
-    expect(headers.get('OCS-APIREQUEST')).toBe('true')
-    expect(headers.get('Content-Type')).toBe('text/plain')
-    expect(headers.get('Authorization')).toBe(`Basic ${btoa('reader:password')}`)
-    expect(callerHeaders.get('Authorization')).toBe('old token')
-  })
-
-  it('keeps caller headers when adding the default JSON content type', async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await request(requestSettings, '/items', {
-      method: 'POST',
-      body: '{}',
-      headers: { 'OCS-APIREQUEST': 'true' },
-    })
-
-    const headers = new Headers(fetchMock.mock.calls[0][1]?.headers)
-    expect(headers.get('OCS-APIREQUEST')).toBe('true')
-    expect(headers.get('Content-Type')).toBe('application/json')
-  })
-
-  it('rejects a colon in the username before sending a request', async () => {
-    const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 200 }))
-    vi.stubGlobal('fetch', fetchMock)
-
-    await expect(request({ ...requestSettings, user: 'reader:name' }, '/items')).rejects.toThrow(
-      'Username cannot contain a colon for Basic authentication',
-    )
-    expect(fetchMock).not.toHaveBeenCalled()
-  })
-})
-
-describe('RateLimitCooldown', () => {
-  it('keeps cooldowns isolated by origin', () => {
-    const cooldown = new RateLimitCooldown()
-
-    cooldown.extend('https://one.example', 60_000, 1_000)
-
-    expect(cooldown.remaining('https://one.example', 2_000)).toBe(59_000)
-    expect(cooldown.remaining('https://two.example', 2_000)).toBe(0)
-  })
-
-  it('extends a cooldown without shortening an existing one', () => {
-    const cooldown = new RateLimitCooldown()
-
-    cooldown.extend('https://one.example', 60_000, 1_000)
-    cooldown.extend('https://one.example', 10_000, 2_000)
-
-    expect(cooldown.remaining('https://one.example', 2_000)).toBe(59_000)
-  })
-
-  it('clears expired cooldowns', () => {
-    const cooldown = new RateLimitCooldown()
-
-    cooldown.extend('https://one.example', 1_000, 1_000)
-
-    expect(cooldown.remaining('https://one.example', 2_000)).toBe(0)
-    expect(cooldown.remaining('https://one.example', 1_000)).toBe(0)
-  })
+  expect(needsSignIn()).toBe(false)
+  await expect(request('/folders')).rejects.toMatchObject({ status: 401 })
+  expect(needsSignIn()).toBe(true)
+  expect(SIGN_IN_PATH).toBe('/api/v1/folders')
+  await expect(request('/folders')).rejects.toMatchObject({ status: 401 })
+  expect(listener).toHaveBeenCalledOnce()
+  expect(fake).toHaveBeenCalledTimes(2)
+  unsubscribe()
 })

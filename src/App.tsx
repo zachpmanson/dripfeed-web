@@ -1,14 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { dbGetGeneration } from './db'
+import { useEffect, useRef, useState } from 'react'
 import useUrlState from './hooks/useUrlState'
 import useListPreferences from './hooks/useListPreferences'
 import usePresentation from './hooks/usePresentation'
 import useThemePreferences from './hooks/useThemePreferences'
 import { useStore } from './hooks'
-import { unreadScopeKey } from './store'
-import { loadSettings } from './settings'
-import type { Settings } from './settings'
-import { SettingsForm } from './components/settings/SettingsForm'
 import { Sidebar } from './components/feed/Sidebar'
 import { ItemList } from './components/items/ItemList'
 import { ItemView } from './components/reader/ItemView'
@@ -21,28 +16,32 @@ import { buildAppViewModel } from './appViewModel'
 import type { NewsItem } from './api/types'
 
 export default function App() {
-  const [settings, setSettings] = useState<Settings | null>(loadSettings)
-  // Bind the reader to the login that supplies its items, not to arbitrary
-  // rerenders while an asynchronous reset still leaves the old pool visible.
-  const readerGeneration = useMemo(dbGetGeneration, [settings])
-  const { view, setView, selectedId, setSelectedId } = useUrlState()
+  const { view, setView, selectedId, setSelectedId, clearUnavailableItem, bindCache } =
+    useUrlState()
+  const [dismissedDetail, setDismissedDetail] = useState('')
   // Bumped when the reader header's feed name is clicked, so the sidebar
   // knows to reveal (expand folder + scroll) that feed in sync.
   const [revealNonce, setRevealNonce] = useState(0)
   const { sortMode, setSortMode, showMode, setShowMode } = useListPreferences()
   const { presentation, setPresentation, newspaper } = usePresentation()
-  const store = useStore(settings, view, showMode === 'unread')
+  const store = useStore(view, showMode)
   const [showAdd, setShowAdd] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
   const [newspaperReload, setNewspaperReload] = useState({ key: '', nonce: 0 })
   const manualSyncPending = useRef(false)
   const refreshOwner = useRef('')
 
-  // Credentials rejected (401): the store already wiped localStorage/IDB;
-  // drop back to the settings form so the user can re-enter them.
+  const [bound, setBound] = useState({ epoch: '', reset: 0 })
   useEffect(() => {
-    if (store.authFailed) setSettings(null)
-  }, [store.authFailed])
+    if (!store.epoch || bound.epoch === store.epoch) return
+    const rebuilt = store.resetCount !== bound.reset
+    bindCache(store.epoch, rebuilt)
+    if (rebuilt) {
+      setShowAdd(false)
+      setShowSettings(false)
+    }
+    setBound({ epoch: store.epoch, reset: store.resetCount })
+  }, [bound, store.epoch, store.resetCount, bindCache])
 
   const {
     uiTheme,
@@ -59,88 +58,22 @@ export default function App() {
     setDimBoilerplate,
   } = useThemePreferences()
 
-  // On navigation to an individual feed: top the local window up to 20 and
-  // probe the server for whether more history exists (so a short/partial
-  // feed auto-fills and the load-more button reflects reality). In-flight
-  // guard per feed so StrictMode/revisits share pending work, without
-  // dropping a destination feed's refill while another feed is loading.
-  const ensureRef = useRef(new Set<number>())
-  useEffect(() => {
-    if (view.kind !== 'feed' || !settings) return
-    // In unread-only mode the native unread query below supersedes the
-    // window top-up for THIS visit; the window/cursor probe still runs so
-    // toggling to "all" pages instantly.
-    const feedId = view.id
-    const inFlight = ensureRef.current
-    if (inFlight.has(feedId)) return
-    inFlight.add(feedId)
-    void store.actions.ensureFeed(feedId).finally(() => {
-      inFlight.delete(feedId)
-    })
-  }, [view, settings, store.actions])
-
-  // Unread-only mode: feed/folder views pull their WHOLE unread set via the
-  // native unread query (getRead=false, batchSize=-1 → one no-limit server
-  // request) instead of walking history pages looking for unread items. If
-  // the query returns nothing we know the scope genuinely has no unread
-  // items — no fruitless deep pagination — and the scope is marked drained.
-  // In-flight work is deduped per scope inside the store's probeUnread, so
-  // switching scopes mid-probe starts the new scope's probe instead of
-  // skipping it, and a failed probe leaves the scope un-drained for the
-  // "Load more" button to retry.
-  useEffect(() => {
-    if (!settings) return
-    if (showMode !== 'unread') return
-    if (view.kind !== 'feed' && view.kind !== 'folder') return
-    const type = view.kind === 'feed' ? 0 : 1
-    if (store.unreadDrained.has(unreadScopeKey(type, view.id))) return
-    void store.actions.ensureUnread(type, view.id)
-  }, [view, settings, showMode, store.actions, store.unreadDrained])
-
-  if (!settings) {
+  if (store.authFailed || !store.ready || bound.epoch !== store.epoch) {
     return (
-      <SettingsForm
-        initial={null}
-        notice={
-          store.authFailed
-            ? 'Your credentials were rejected by the server — please sign in again.'
-            : undefined
-        }
-        onSave={(s) => {
-          setSettings(s)
-        }}
-      />
+      <SyncGate authFailed={store.authFailed} error={store.error} onRetry={store.actions.syncNow} />
     )
   }
 
-  if (!store.ready) {
-    return (
-      <SyncGate
-        error={store.error}
-        progress={store.progress}
-        onStartOver={() => {
-          void store.actions.reset()
-          // reset() wipes stored creds + local mirror; drop App state too,
-          // or the sync-gate stays stuck (ready=false, settings unchanged
-          // → the sync effect never re-runs) until a hard refresh.
-          setSettings(null)
-        }}
-      />
-    )
-  }
-
-  const { pool, feeds, folders, loadingMore, paging, cursors } = store
+  const { pool, feeds, folders, loadingMore } = store
 
   const model = buildAppViewModel({
     pool,
     feeds,
-    cursors,
+    moreServer: store.moreServer,
     view,
     showMode,
     sortMode,
     selectedId,
-    unreadDrained: store.unreadDrained,
-    unreadProbing: store.unreadProbing,
   })
   const {
     visibleItems,
@@ -149,20 +82,19 @@ export default function App() {
     rarityStats: rarStats,
     moreServer,
     drained,
-    unreadProbing,
     viewKey,
   } = model
-  const owner = `${readerGeneration}:${newspaper}:${viewKey}`
+  const owner = `${store.epoch}:${newspaper}:${viewKey}`
   refreshOwner.current = owner
   const syncNow = () => {
     if (manualSyncPending.current || store.syncing) return
     manualSyncPending.current = true
     void store.actions
       .syncNow()
-      .then(() => {
+      .then((ok) => {
         // Re-deal only after refreshed ranking arrives, and never reset a view
         // or login the user navigated to while the request was in flight.
-        if (newspaper && refreshOwner.current === owner && dbGetGeneration() === readerGeneration) {
+        if (ok && newspaper && refreshOwner.current === owner) {
           setNewspaperReload((old) => ({ key: viewKey, nonce: old.nonce + 1 }))
         }
       })
@@ -172,9 +104,12 @@ export default function App() {
   }
   const feedTitle = (feedId: number) => feeds.get(feedId)?.title ?? `feed ${feedId}`
   const feedById = (feedId: number) => feeds.get(feedId)
-  // The list intentionally falls back to its first item. The front page must
-  // not mount that reader (or trigger full-text extraction) without a URL selection.
-  const newspaperReader = newspaper && selectedId !== null && selected?.id === selectedId
+  const newspaperReader = newspaper && selectedId !== null
+  const implicitId = selected?.id ?? null
+  const detailId =
+    selectedId ??
+    (newspaper || dismissedDetail === `${store.epoch}:${implicitId}` ? null : implicitId)
+  const readerItem = selected?.id === detailId ? selected : null
 
   return (
     <div className="app flex h-full flex-col bg-app-bg text-app-text">
@@ -202,10 +137,9 @@ export default function App() {
           folders={folders}
           items={pool}
           view={view}
-          settings={settings}
+          mutate={store.mutate}
           showFavicons={showFavicons}
           rarityStats={rarStats}
-          onMetaChanged={() => void store.actions.refreshMeta()}
           revealFeed={{ id: view.kind === 'feed' ? view.id : 0, nonce: revealNonce }}
           onSelect={(v) => {
             setView(v)
@@ -225,7 +159,7 @@ export default function App() {
                 ? `${viewKey}:reload:${newspaperReload.nonce}`
                 : viewKey
             }
-            selectedId={newspaper ? selectedId : (selected?.id ?? null)}
+            selectedId={detailId}
             feedTitle={feedTitle}
             feedById={feedById}
             showFavicons={showFavicons}
@@ -236,14 +170,12 @@ export default function App() {
             }}
             rarityMode={sortMode === 'rarity'}
             rarityStats={rarStats}
-            emptyText={
-              showMode === 'unread' ? 'No unread items. Nothing dripping?' : 'No items here.'
-            }
+            emptyText={moreServer ? 'No matching items loaded yet.' : 'No matching items.'}
             onLoadMore={store.loadMore}
             moreServer={moreServer}
             drained={drained}
-            loadingMore={loadingMore || unreadProbing}
-            paging={paging}
+            loadingMore={loadingMore}
+            autoPage={false}
           />
         </div>
         <div
@@ -257,9 +189,15 @@ export default function App() {
         >
           {(!newspaper || newspaperReader) && (
             <ItemView
-              key={readerGeneration}
-              ownerGeneration={readerGeneration}
-              item={selected}
+              key={`${store.epoch}:${detailId}`}
+              item={readerItem}
+              articleId={detailId}
+              loadArticle={store.actions.openArticle}
+              onUnavailableReturn={() => {
+                // Avoid immediately reopening a deleted, still-cached list default.
+                setDismissedDetail(`${store.epoch}:${detailId}`)
+                clearUnavailableItem()
+              }}
               focusTitle={newspaperReader}
               feedTitle={feedTitle}
               actions={store.actions}
@@ -267,7 +205,6 @@ export default function App() {
               articleCss={articleCss}
               dimBoilerplate={dimBoilerplate}
               recentBodies={recentBodies}
-              autoExtract={selected ? (feedById(selected.feedId)?.fullTextEnabled ?? false) : false}
               onFeedClick={(feedId) => {
                 setView({ kind: 'feed', id: feedId })
                 setSelectedId(null)
@@ -277,17 +214,12 @@ export default function App() {
           )}
         </div>
       </main>
-      {showAdd && settings && (
+      {showAdd && (
         <AddModal
           folders={folders}
-          settings={settings}
+          mutate={store.mutate}
           onClose={() => setShowAdd(false)}
-          onCreated={() => {
-            // refresh feeds/folders meta so the new item shows in the sidebar,
-            // then close the modal on success
-            void store.actions.refreshMeta()
-            setShowAdd(false)
-          }}
+          onCreated={() => setShowAdd(false)}
         />
       )}
       {showSettings && (
@@ -306,10 +238,6 @@ export default function App() {
           onShowFavicons={setShowFavicons}
           onSingleClickRead={setSingleClickRead}
           onDimBoilerplate={setDimBoilerplate}
-          onLogout={() => {
-            void store.actions.reset()
-            setSettings(null)
-          }}
           onClose={() => setShowSettings(false)}
         />
       )}

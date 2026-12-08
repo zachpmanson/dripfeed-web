@@ -2,16 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 
 import { ContextMenu } from '@base-ui/react/context-menu'
 import { IconExternalLink, IconCheck } from '@tabler/icons-react'
 import type { NewsFeed, NewsFolder } from '../../api/types'
-import type { Settings } from '../../settings'
-import { deleteFeed, moveFeed, renameFeed } from '../../api/news'
-import { markFeedAllRead } from '../../actions'
+import type { RunMutation } from '../../store'
+import { deleteFeed, moveFeed, renameFeed } from '../../api/native'
 import { copyText } from '../../utils'
 
 export interface FeedMenuOptions {
   folders: NewsFolder[]
-  settings: Settings
-  onChanged: () => void
-  onOpenSettings: (feed: NewsFeed) => void
+  mutate: RunMutation
 }
 
 let latestOpening = 0
@@ -28,7 +25,6 @@ export function FeedContextMenu({
 }) {
   const [open, setOpen] = useState(false)
   const [keyboardAnchor, setKeyboardAnchor] = useState<HTMLElement | null>(null)
-  const handoff = useRef(false)
   useLayoutEffect(() => {
     if (!open) return
     const opening = ++latestOpening
@@ -36,7 +32,7 @@ export function FeedContextMenu({
       // Resolve after ancestor host removal, not during child layout cleanup:
       // a collapsing folder can still contain a soon-to-be-detached row here.
       queueMicrotask(() => {
-        if (opening !== latestOpening || handoff.current) return
+        if (opening !== latestOpening) return
         const activeDialog = [...document.querySelectorAll<HTMLElement>('.app-dialog')].some(
           (dialog) => dialog.getClientRects().length > 0,
         )
@@ -53,7 +49,6 @@ export function FeedContextMenu({
       open={open}
       onOpenChange={(next) => {
         if (next) {
-          handoff.current = false
           setKeyboardAnchor(null)
         }
         setOpen(next)
@@ -65,7 +60,6 @@ export function FeedContextMenu({
           if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return
           event.preventDefault()
           event.stopPropagation()
-          handoff.current = false
           setKeyboardAnchor(event.currentTarget)
           setOpen(true)
         }}
@@ -87,17 +81,7 @@ export function FeedContextMenu({
               }}
               finalFocus={false}
             >
-              <FeedMenuItems
-                feed={feed}
-                {...menu}
-                onClose={() => setOpen(false)}
-                onOpenSettings={() => {
-                  // Suppress the menu's delayed focus job before mounting the modal.
-                  handoff.current = true
-                  setOpen(false)
-                  menu.onOpenSettings(feed)
-                }}
-              />
+              <FeedMenuItems feed={feed} {...menu} onClose={() => setOpen(false)} />
             </ContextMenu.Popup>
           </ContextMenu.Positioner>
         </ContextMenu.Portal>
@@ -109,10 +93,8 @@ export function FeedContextMenu({
 function FeedMenuItems({
   feed,
   folders,
-  settings,
+  mutate,
   onClose,
-  onChanged,
-  onOpenSettings,
 }: FeedMenuOptions & { feed: NewsFeed; onClose: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -128,14 +110,13 @@ function FeedMenuItems({
     }
   }, [])
 
-  const mutate = async (write: () => Promise<unknown>) => {
+  const run = async (write: () => Promise<unknown>) => {
     if (locked.current) return
     locked.current = true
     setBusy(true)
     setError(null)
     try {
-      await write()
-      onChanged()
+      await mutate(write)
       if (alive.current) onClose()
     } catch (e) {
       if (alive.current) {
@@ -148,12 +129,12 @@ function FeedMenuItems({
   const rename = () => {
     if (locked.current) return
     const name = prompt(`Rename feed "${feed.title}":`, feed.title)
-    if (name === null || name.trim() === '' || name.trim() === feed.title) return
-    void mutate(() => renameFeed(settings, feed.id, name.trim()))
+    if (name === null || !name.trim() || name.trim() === feed.title) return
+    void run(() => renameFeed(feed.id, name.trim()))
   }
   const remove = () => {
     if (locked.current || !confirm(`Delete feed "${feed.title}" and its items?`)) return
-    void mutate(() => deleteFeed(settings, feed.id))
+    void run(() => deleteFeed(feed.id))
   }
   const copy = async () => {
     if (locked.current || copied) return
@@ -181,16 +162,6 @@ function FeedMenuItems({
   }
   return (
     <>
-      {feed.unreadCount > 0 && (
-        <ContextMenu.Item
-          className="ctx-item"
-          disabled={busy}
-          closeOnClick={false}
-          onClick={() => void mutate(() => markFeedAllRead(settings, feed.id))}
-        >
-          Mark all as read
-        </ContextMenu.Item>
-      )}
       <ContextMenu.SubmenuRoot>
         <ContextMenu.SubmenuTrigger className="ctx-item" disabled={busy}>
           Move to folder…
@@ -211,7 +182,7 @@ function FeedMenuItems({
                   className="ctx-item"
                   disabled={busy}
                   closeOnClick={false}
-                  onClick={() => void mutate(() => moveFeed(settings, feed.id, folder.id))}
+                  onClick={() => void run(() => moveFeed(feed.id, folder.id))}
                 >
                   {folder.name}
                 </ContextMenu.Item>
@@ -222,13 +193,6 @@ function FeedMenuItems({
       </ContextMenu.SubmenuRoot>
       <ContextMenu.Item className="ctx-item" disabled={busy} closeOnClick={false} onClick={rename}>
         Rename
-      </ContextMenu.Item>
-      <ContextMenu.Item
-        className="ctx-item"
-        closeOnClick={false}
-        onClick={() => onOpenSettings(feed)}
-      >
-        Feed settings…
       </ContextMenu.Item>
       <ContextMenu.Item
         className="ctx-item danger"

@@ -42,6 +42,7 @@ export interface ItemListProps {
   rarityMode?: boolean
   rarityStats?: Map<number, RarityInfo>
   emptyText?: string
+  autoPage?: boolean
   onLoadMore?: () => void
   moreServer?: boolean // a live cursor in the current view still pages deeper
   drained?: boolean // view's feeds are all paged to the server end
@@ -75,6 +76,7 @@ function StandardItemList({
   rarityMode = false,
   rarityStats,
   emptyText = 'No unread items. Nothing dripping?',
+  autoPage = true,
   onLoadMore,
   moreServer = false,
   drained = false,
@@ -122,7 +124,7 @@ function StandardItemList({
   // What the tail can do right now: either the window hasn't consumed the rows
   // the pool already holds, or the view can still page the server. Growing the
   // window touches no network, so it is never blocked by a fetch.
-  const tailHasWork = limit < items.length || (moreServer && !drained)
+  const tailHasWork = limit < items.length || (autoPage && moreServer && !drained)
   const workRef = useRef(tailHasWork)
   workRef.current = active && tailHasWork
   // The observer additionally stays quiet while a fetch is in flight (the next
@@ -150,7 +152,7 @@ function StandardItemList({
         key: w.key,
         count: Math.max(w.count, limitRef.current) + RENDER_BATCH,
       }))
-    } else {
+    } else if (autoPage) {
       onLoadMoreRef.current?.()
     }
   }

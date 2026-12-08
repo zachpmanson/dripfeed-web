@@ -3,12 +3,11 @@ import { IconChevronDown } from '@tabler/icons-react'
 import type { NewsFolder, NewsFeed, NewsItem } from '../../api/types'
 import { starredCount } from '../../selectors'
 import type { FeedMenuOptions } from './FeedContextMenu'
-import { FeedSettingsModal } from './FeedSettingsModal'
 import { AddModal } from './AddModal'
 import FeedRow from './FeedRow'
 import FolderSection from './FolderSection'
 import { sidebarItemClassName } from './sidebarItemStyle'
-import type { Settings } from '../../settings'
+import type { RunMutation } from '../../store'
 import type { RarityInfo } from '../../rarity'
 import type { View } from '../../views'
 export type { View } from '../../views'
@@ -19,17 +18,16 @@ interface Props {
   items: NewsItem[]
   view: View
   onSelect: (v: View) => void
-  settings: Settings
+  mutate: RunMutation
   showFavicons: boolean
   rarityStats: Map<number, RarityInfo>
-  onMetaChanged: () => void
   /** A feed to reveal in the sidebar: expand its folder (if any) and scroll
    *  it into view. `nonce` is bumped on each request so repeat clicks on the
    *  same feed retrigger the reveal. */
   revealFeed?: { id: number; nonce: number } | null
 }
 
-const COLLAPSE_KEY = 'dripfeed.folders.collapsed'
+const COLLAPSE_KEY = 'dripfeed.native.folders.collapsed'
 
 export function Sidebar({
   feeds,
@@ -37,17 +35,11 @@ export function Sidebar({
   items,
   view,
   onSelect,
-  settings,
+  mutate,
   showFavicons,
   rarityStats,
-  onMetaChanged,
   revealFeed,
 }: Props) {
-  // Unread badges come from the SERVER's per-feed unreadCount, not from
-  // counting the local mirror: the mirror only holds the newest window per
-  // feed, so counting it undercounts (a feed with 300 unread but 20 stored
-  // read items showed 0). Own read/star toggles move the stored count
-  // optimistically (actions.ts) and every poll re-reads it from /feeds.
   const totalStarred = starredCount(items)
   const feedEntries = [...feeds.values()].sort((a, b) => a.title.localeCompare(b.title))
   const totalUnread = feedEntries.reduce((s, f) => s + f.unreadCount, 0)
@@ -67,9 +59,6 @@ export function Sidebar({
     }
   })
 
-  // Per-feed settings modal, held as an id (not the row object): the poll
-  // replaces feed objects, and the modal should follow the live row.
-  const [settingsFeedId, setSettingsFeedId] = useState<number | null>(null)
   const [addRequest, setAddRequest] = useState<{ folderId: number } | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
@@ -116,9 +105,7 @@ export function Sidebar({
 
   const menu: FeedMenuOptions = {
     folders,
-    settings,
-    onChanged: onMetaChanged,
-    onOpenSettings: (feed) => setSettingsFeedId(feed.id),
+    mutate,
   }
 
   return (
@@ -163,7 +150,9 @@ export function Sidebar({
           onClick={() => onSelect({ kind: 'allUnread' })}
         >
           <span>All unread</span>
-          <span className="count">{totalUnread}</span>
+          <span className="count" title="Loaded unread articles">
+            {totalUnread}
+          </span>
         </button>
         <button
           className={sidebarItemClassName(view.kind === 'starred')}
@@ -171,7 +160,9 @@ export function Sidebar({
           onClick={() => onSelect({ kind: 'starred' })}
         >
           <span>Starred</span>
-          <span className="count">{totalStarred}</span>
+          <span className="count" title="Loaded starred articles">
+            {totalStarred}
+          </span>
         </button>
 
         {sortedFolders.map((folder) => (
@@ -214,22 +205,13 @@ export function Sidebar({
       {addRequest !== null && (
         <AddModal
           folders={folders}
-          settings={settings}
+          mutate={mutate}
           initialFolderId={addRequest.folderId}
           onClose={() => setAddRequest(null)}
           onCreated={() => {
-            onMetaChanged()
             // A dismissed request may complete after a new form has opened.
             setAddRequest((current) => (current === addRequest ? null : current))
           }}
-        />
-      )}
-      {settingsFeedId !== null && settings && feeds.get(settingsFeedId) && (
-        <FeedSettingsModal
-          feed={feeds.get(settingsFeedId)!}
-          settings={settings}
-          onClose={() => setSettingsFeedId(null)}
-          onChanged={onMetaChanged}
         />
       )}
     </nav>

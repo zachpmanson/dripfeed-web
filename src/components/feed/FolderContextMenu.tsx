@@ -1,19 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { ContextMenu } from '@base-ui/react/context-menu'
 import type { NewsFolder } from '../../api/types'
-import type { Settings } from '../../settings'
-import { renameFolder } from '../../api/news'
+import type { RunMutation } from '../../store'
+import { deleteFolder, renameFolder } from '../../api/native'
 
 export function FolderContextMenu({
   folder,
-  settings,
-  onChanged,
+  mutate,
   onAddFeed,
   children,
 }: {
   folder: NewsFolder
-  settings: Settings
-  onChanged: () => void
+  mutate: RunMutation
   onAddFeed: () => void
   children: ReactElement
 }) {
@@ -74,8 +72,7 @@ export function FolderContextMenu({
             >
               <FolderMenuItems
                 folder={folder}
-                settings={settings}
-                onChanged={onChanged}
+                mutate={mutate}
                 onClose={() => setOpen(false)}
                 onAddFeed={() => {
                   // The Add modal owns initial focus and restoration to this folder.
@@ -94,14 +91,12 @@ export function FolderContextMenu({
 
 function FolderMenuItems({
   folder,
-  settings,
-  onChanged,
+  mutate,
   onClose,
   onAddFeed,
 }: {
   folder: NewsFolder
-  settings: Settings
-  onChanged: () => void
+  mutate: RunMutation
   onClose: () => void
   onAddFeed: () => void
 }) {
@@ -116,16 +111,13 @@ function FolderMenuItems({
     }
   }, [])
 
-  const rename = async () => {
+  const run = async (write: () => Promise<unknown>) => {
     if (locked.current) return
-    const name = prompt(`Rename folder "${folder.name}":`, folder.name)?.trim()
-    if (!name || name === folder.name) return
     locked.current = true
     setBusy(true)
     setError(null)
     try {
-      await renameFolder(settings, folder.id, name)
-      onChanged()
+      await mutate(write)
       if (alive.current) onClose()
     } catch (e) {
       if (alive.current) {
@@ -133,6 +125,17 @@ function FolderMenuItems({
         locked.current = false
         setBusy(false)
       }
+    }
+  }
+
+  const rename = () => {
+    if (locked.current) return
+    const name = prompt(`Rename folder "${folder.name}":`, folder.name)?.trim()
+    if (name && name !== folder.name) void run(() => renameFolder(folder.id, name))
+  }
+  const remove = () => {
+    if (!locked.current && confirm(`Delete empty folder "${folder.name}"?`)) {
+      void run(() => deleteFolder(folder.id))
     }
   }
 
@@ -153,6 +156,14 @@ function FolderMenuItems({
         onClick={onAddFeed}
       >
         Add feed…
+      </ContextMenu.Item>
+      <ContextMenu.Item
+        className="ctx-item danger"
+        closeOnClick={false}
+        disabled={busy}
+        onClick={remove}
+      >
+        Delete empty folder
       </ContextMenu.Item>
       {error && (
         <div role="alert" className="error ctx-error">

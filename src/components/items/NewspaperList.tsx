@@ -73,6 +73,7 @@ export default function NewspaperList({
   onRead,
   onStar,
   emptyText = 'No unread items. Nothing dripping?',
+  autoPage = true,
   onLoadMore,
   moreServer = false,
   drained = false,
@@ -208,7 +209,7 @@ export default function NewspaperList({
     )
       return
     const window = `${items.length}:${items[0]?.id}:${items[items.length - 1]?.id}`
-    if (!manual && lastAutoWindow.current === window) return
+    if (!manual && (!autoPage || lastAutoWindow.current === window)) return
     lastAutoWindow.current = window
     tailApproach.current = true
     pendingRequest.current = true

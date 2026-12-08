@@ -1,5 +1,5 @@
 import type { NewsItem } from './api/types'
-import { FEED_WINDOW } from './api/sync'
+export const FEED_WINDOW = 20
 
 /**
  * Weighted rarity sort — faithful port of dripfeed's
@@ -9,15 +9,14 @@ import { FEED_WINDOW } from './api/sync'
  * Per feed: avg inter-article gap in hours (LAG over pub_date, ms → h).
  * multiplier  = clamp((72 / max(0.1, gap))^2.5, 0.0001, 100)
  * effective   = age_hours * multiplier, ascending
- * tie-break   = pub_date DESC
+ * tie-break   = pub_date DESC, ingestion ID DESC
  *
  * Rare publishers (large gap) get a small multiplier and float up; chatty
  * ones sink. Feeds with < 2 dated items get the neutral multiplier 1.0.
  *
- * STABILITY: the gap sample is the newest FEED_WINDOW (20) items PER FEED by
- * publish date — the same window the initial sync fetches. Once a feed has
- * 20 items its gap/mult/rarity are locked; loading older history via
- * load-more never enters the top-20 set, so the score doesn't drift.
+ * The gap sample is the newest FEED_WINDOW (20) cached items per feed by
+ * publish date. It can refine as native history is loaded, since the server
+ * pages by ingestion ID rather than publication time.
  */
 
 export type RarityInfo = {
@@ -83,6 +82,13 @@ export function rarityStats(items: Iterable<NewsItem>): Map<number, RarityInfo> 
   return out
 }
 
+/** Newest first, undated last, with deterministic ingestion order for ties. */
+export function compareByPublication(a: NewsItem, b: NewsItem): number {
+  const aDate = a.pubDate || -Infinity
+  const bDate = b.pubDate || -Infinity
+  return aDate === bDate ? b.id - a.id : bDate - aDate
+}
+
 export function sortByRarity(
   items: NewsItem[],
   multipliers?: Map<number, number>,
@@ -93,7 +99,7 @@ export function sortByRarity(
     const sa = score(a, mult, now)
     const sb = score(b, mult, now)
     if (sa !== sb) return sa - sb
-    return (b.pubDate ?? 0) - (a.pubDate ?? 0)
+    return compareByPublication(a, b)
   })
 }
 

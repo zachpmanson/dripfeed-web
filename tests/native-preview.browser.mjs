@@ -1,0 +1,280 @@
+// Standalone, bounded smoke. Real Go handler and SQLite, real Vite and Chromium.
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { once } from 'node:events'
+import { createServer as tcpServer } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { DatabaseSync } from 'node:sqlite'
+import { createServer as viteServer } from 'vite'
+
+const { chromium } = await import(
+  process.env.PLAYWRIGHT_MODULE
+    ? pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE, 'index.mjs')).href
+    : 'playwright'
+)
+const work = await mkdtemp(join(tmpdir(), 'dripfeed-native-'))
+let go, vite, browser
+try {
+  // Choose a separate origin and never contact the default backend port.
+  const probe = tcpServer().listen(0, '127.0.0.1')
+  await once(probe, 'listening')
+  const port = probe.address().port
+  await new Promise((resolve) => probe.close(resolve))
+  const origin = `http://127.0.0.1:${port}`
+  const binary = join(work, 'dripfeed')
+  const dbPath = join(work, 'smoke.sqlite')
+  execFileSync('go', ['build', '-p=2', '-o', binary, '.'], { cwd: 'backend', stdio: 'inherit' })
+  go = spawn(binary, ['-listen', '127.0.0.1:0', '-db', dbPath, '-origin', origin])
+  const target = await new Promise((resolve, reject) => {
+    let stderr = ''
+    const deadline = setTimeout(() => reject(new Error(`Go did not start: ${stderr}`)), 10_000)
+    go.stderr.on('data', (buf) => {
+      stderr += buf.toString()
+      const address = stderr.match(/listening at (http:\/\/127\.0\.0\.1:\d+)/)?.[1]
+      if (address) {
+        clearTimeout(deadline)
+        resolve(address)
+      }
+    })
+    go.once('exit', () => {
+      clearTimeout(deadline)
+      reject(new Error(stderr))
+    })
+  })
+  // Seed only older history. The worker will never fetch this fixture (parked
+  // next_poll and a reserved, rejected .invalid hostname as a second guard).
+  const db = new DatabaseSync(dbPath)
+  try {
+    db.exec(`INSERT INTO folders(name) VALUES ('Synthetic folder');
+      INSERT INTO feeds(folder_id,url,source_title,next_poll) VALUES
+      (1,'https://feed.invalid/rss','Synthetic feed',4102444800);`)
+    const insert = db.prepare(`INSERT INTO articles
+      (feed_id,item_key,title,url,published,content,is_read,starred) VALUES (1,?,?,?,?,?,?,?)`)
+    db.exec('BEGIN')
+    for (let i = 1; i <= 65; i += 1) {
+      insert.run(
+        `entry-${i}`,
+        `Synthetic article ${i}`,
+        `https://feed.invalid/${i}`,
+        1_720_000_000 + i,
+        `<p>Fixture paragraph ${i}</p><img src="https://feed.invalid/remote" alt="Image caption">`,
+        Number(i === 1 || (i !== 2 && i !== 65)),
+        Number(i === 1),
+      )
+    }
+    db.exec('COMMIT')
+  } finally {
+    db.close()
+  }
+  const credentials = { username: 'fixture-reader', password: 'fixture-only' }
+  const expectedAuthorization = `Basic ${Buffer.from(`${credentials.username}:${credentials.password}`).toString('base64')}`
+  let requireAuth = false
+  let challenges = 0
+  const authorized = []
+  vite = await viteServer({
+    server: { port, strictPort: true, proxy: { '^/api/v1(?:/|$)': { target } } },
+    plugins: [
+      {
+        name: 'native-smoke-basic-auth',
+        configureServer(server) {
+          server.middlewares.use((req, res, next) => {
+            if (!requireAuth || !/^\/api(?:\/|\?|$)/.test(req.url)) return next()
+            if (req.headers.authorization !== expectedAuthorization) {
+              challenges += 1
+              res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="Native smoke fixture"' })
+              return res.end()
+            }
+            authorized.push(req.url)
+            delete req.headers.authorization
+            next()
+          })
+        },
+      },
+    ],
+  })
+  await vite.listen()
+  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true })
+  const ctx = await browser.newContext({ serviceWorkers: 'block' })
+  const calls = []
+  const blocked = []
+  const localOnly = (route) => {
+    const req = route.request()
+    const url = new URL(req.url())
+    if (url.origin !== origin || url.pathname.startsWith('/apps')) {
+      blocked.push(req.url())
+      return route.abort()
+    }
+    if (url.pathname.startsWith('/api/')) calls.push(`${req.method()} ${url.pathname}${url.search}`)
+    return route.continue()
+  }
+  await ctx.route('**/*', localOnly)
+  const page = await ctx.newPage()
+  page.setDefaultTimeout(10_000)
+  const errors = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto(origin)
+  const reader = page.locator('article').last()
+  await reader.frameLocator('iframe').getByText('Fixture paragraph 65').waitFor()
+  assert.deepEqual(calls, ['GET /api/v1/bootstrap?recent=10', 'GET /api/v1/articles/65'])
+  await reader.frameLocator('iframe').getByText('Image caption').waitFor()
+  assert.equal(await reader.frameLocator('iframe').locator('img').count(), 0)
+
+  // Tab B takes a snapshot before tab A opens 64; both tabs share IndexedDB.
+  const tabB = await ctx.newPage()
+  tabB.setDefaultTimeout(10_000)
+  tabB.on('pageerror', (e) => errors.push(e.message))
+  await tabB.goto(origin)
+  await tabB.frameLocator('iframe').getByText('Fixture paragraph 65').waitFor()
+  const story64 = (tab) =>
+    tab.getByRole('list', { name: 'Items' }).getByText('Synthetic article 64', { exact: true })
+  const beforeTwoTab = calls.length
+  await story64(page).click()
+  await page.frameLocator('iframe').getByText('Fixture paragraph 64').waitFor()
+  await story64(tabB).click()
+  await tabB.frameLocator('iframe').getByText('Fixture paragraph 64').waitFor()
+  assert.deepEqual(calls.slice(beforeTwoTab), ['GET /api/v1/articles/64'])
+  await tabB.close()
+
+  // A transient failure offers Retry, while a real missing deep link can exit
+  // the full-page newspaper reader and remove the unavailable item from the URL.
+  await page.route('**/api/v1/articles/63', (route) => route.fulfill({ status: 503 }), { times: 1 })
+  await page
+    .getByRole('list', { name: 'Items' })
+    .getByText('Synthetic article 63', { exact: true })
+    .click()
+  await page.getByRole('alert').getByRole('button', { name: 'Retry' }).click()
+  await page.frameLocator('iframe').getByText('Fixture paragraph 63').waitFor()
+  await page.getByRole('radio', { name: 'Newspaper', exact: true }).click()
+  await page.goto(`${origin}/?view=all&nativeItem=9999`)
+  const missing = page
+    .getByRole('alert')
+    .filter({ hasText: 'This article is no longer available.' })
+  await missing.waitFor()
+  assert.equal(await missing.getByRole('button', { name: 'Retry' }).count(), 0)
+  await missing.getByRole('button', { name: 'Return to stories' }).click()
+  await page.waitForURL((url) => !url.searchParams.has('nativeItem'))
+  await page.getByText('Synthetic article 65', { exact: true }).first().waitFor()
+  assert.equal(await missing.count(), 0)
+  await page.getByRole('radio', { name: 'List', exact: true }).click()
+
+  await page.getByRole('button', { name: /^Starred/ }).click()
+  await page.getByRole('button', { name: 'Load more', exact: true }).click()
+  await reader.frameLocator('iframe').getByText('Fixture paragraph 1', { exact: true }).waitFor()
+  await reader.getByRole('button', { name: 'Unstar', exact: true }).click()
+  await reader.getByRole('button', { name: 'Unstar', exact: true }).waitFor({ state: 'hidden' })
+  assert.equal((await (await ctx.request.get(`${origin}/api/v1/articles/1`)).json()).starred, false)
+
+  await page.getByRole('button', { name: /^All unread/ }).click()
+  await page.getByRole('button', { name: 'Load more', exact: true }).click()
+  const oldUnread = page
+    .getByRole('list', { name: 'Items' })
+    .getByText('Synthetic article 2', { exact: true })
+  await oldUnread.click()
+  await reader.frameLocator('iframe').getByText('Fixture paragraph 2', { exact: true }).waitFor()
+  await reader.getByRole('button', { name: 'Mark read', exact: true }).click()
+  await reader.getByRole('button', { name: 'Mark unread', exact: true }).waitFor()
+  await reader.getByRole('button', { name: 'Star', exact: true }).click()
+  await reader.getByRole('button', { name: 'Unstar', exact: true }).waitFor()
+  await page.reload()
+  await reader.getByRole('button', { name: 'Mark unread', exact: true }).waitFor()
+  await reader.getByRole('button', { name: 'Unstar', exact: true }).waitFor()
+
+  await page.getByRole('button', { name: 'Add feed or folder' }).click()
+  await page.getByRole('tab', { name: 'Folder', exact: true }).click()
+  await page.getByLabel('Name', { exact: true }).fill('Browser-created folder')
+  await page.getByRole('button', { name: 'Create folder', exact: true }).click()
+  await page.locator('nav').getByRole('button', { name: 'Browser-created folder' }).waitFor()
+
+  const feed = page.locator('nav').getByRole('button', { name: /^Synthetic feed/ })
+  await feed.click({ button: 'right' })
+  page.once('dialog', (dialog) => dialog.accept('Renamed feed'))
+  await page.getByRole('menuitem', { name: 'Rename', exact: true }).click()
+  const renamed = page.locator('nav').getByRole('button', { name: /^Renamed feed/ })
+  await renamed.waitFor()
+  await page.reload()
+  await renamed.waitFor()
+  await renamed.click({ button: 'right' })
+  const deletion = page.waitForResponse(
+    (response) =>
+      response.request().method() === 'DELETE' && response.url().endsWith('/api/v1/feeds/1'),
+  )
+  page.once('dialog', (dialog) => dialog.accept())
+  await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
+  const removed = await deletion
+  assert.equal(removed.status(), 204)
+  await renamed.waitFor({ state: 'hidden' })
+  assert.equal((await ctx.request.get(`${origin}/api/v1/articles/2`)).status(), 404)
+  assert.deepEqual(await (await ctx.request.get(`${origin}/api/v1/feeds`)).json(), [])
+
+  assert(calls.includes('GET /api/v1/articles?starred=true&limit=50'))
+  assert(calls.includes('GET /api/v1/articles?read=false&limit=50'))
+  // Simulate the completed 401 response after a user dismisses the browser
+  // prompt. In headless Chromium a real prompt can leave this fetch pending.
+  let gateResponses = 0
+  await ctx.route('**/api/v1/changes?*', (route) => {
+    gateResponses += 1
+    return route.fulfill({ status: 401, headers: { 'WWW-Authenticate': 'Basic realm="Fixture"' } })
+  })
+  await page.reload()
+  const signIn = page.getByRole('link', { name: 'Sign in (opens a new tab)' })
+  await signIn.waitFor()
+  assert.equal(await signIn.getAttribute('href'), '/api/v1/folders')
+  assert.equal(await signIn.getAttribute('target'), '_blank')
+  assert.equal(await page.locator('input[type=password]').count(), 0)
+  assert.equal(await page.locator('nav').count(), 0)
+  assert.equal(gateResponses, 1)
+
+  // Separately verify a real loopback Basic challenge and authenticated
+  // navigation/fetches using synthetic browser credentials (not Caddy).
+  requireAuth = true
+  const authenticated = await browser.newContext({
+    serviceWorkers: 'block',
+    httpCredentials: { ...credentials, origin },
+  })
+  await authenticated.route('**/*', localOnly)
+  const authTab = await authenticated.newPage()
+  authTab.setDefaultTimeout(10_000)
+  authTab.on('pageerror', (e) => errors.push(e.message))
+  assert.equal((await authTab.goto(`${origin}${await signIn.getAttribute('href')}`)).status(), 200)
+  await authTab.goto(origin)
+  await authTab.locator('nav').waitFor()
+  await authTab.reload()
+  await authTab.locator('nav').waitFor()
+  assert(challenges >= 1)
+  assert(authorized.includes('/api/v1/folders'))
+  assert(authorized.includes('/api/v1/bootstrap?recent=10'))
+  assert(authorized.some((url) => url.startsWith('/api/v1/changes?')))
+  assert.deepEqual(blocked, [])
+  assert.deepEqual(errors, [])
+  console.log(
+    JSON.stringify(
+      {
+        result: 'passed',
+        browser: browser.version(),
+        checks: [
+          'two-tab cached detail',
+          'transient retry',
+          'missing detail return',
+          'local Basic Auth',
+        ],
+        calls,
+        auth: { challenges, authorized },
+        blocked,
+        errors,
+      },
+      null,
+      2,
+    ),
+  )
+} finally {
+  await browser?.close()
+  await vite?.close()
+  if (go && go.exitCode === null) {
+    go.kill()
+    await once(go, 'exit')
+  }
+  await rm(work, { recursive: true, force: true })
+}

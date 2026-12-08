@@ -1,36 +1,46 @@
+import { SIGN_IN_PATH } from '../../api/client'
 import { Spinner } from '../ui/Spinner'
 
 export default function SyncGate({
+  authFailed,
   error,
-  progress,
-  onStartOver,
+  onRetry,
 }: {
+  authFailed: boolean
   error: string | null
-  progress: { done: number } | null
-  onStartOver: () => void
+  onRetry: () => void
 }) {
   return (
     <div className="sync-gate flex min-h-full items-center justify-center">
-      <div className="sync-card w-[min(28rem,calc(100%-2rem))] rounded-lg border border-[var(--border)] bg-[var(--panel)] p-6">
+      <div className="sync-card w-[min(28rem,calc(100%-2rem))] rounded-lg border border-app-border bg-app-panel p-6">
         <h1>Dripfeed</h1>
-        {error ? (
-          <div className="error">{error}</div>
-        ) : progress ? (
+        {authFailed ? (
           <>
-            <p className="muted text-[var(--muted)]">
-              syncing… {progress.done.toLocaleString()} items
-            </p>
-            <div className="progress indeterminate">
-              <div className="progress-bar" />
+            <p>Sign in through your browser, then return here and reload.</p>
+            <a
+              className="text-app-accent underline"
+              href={SIGN_IN_PATH}
+              target="_blank"
+              rel="noopener"
+            >
+              Sign in (opens a new tab)
+            </a>
+            <button className="block" onClick={() => location.reload()}>
+              Reload Dripfeed
+            </button>
+          </>
+        ) : error ? (
+          <>
+            <div className="error" role="alert">
+              {error}
             </div>
+            <button onClick={onRetry}>Retry</button>
           </>
         ) : (
-          <p className="muted spinner-row flex items-center gap-2 text-[var(--muted)]">
-            <Spinner />
-            connecting…
+          <p className="muted flex items-center gap-2">
+            <Spinner /> Connecting…
           </p>
         )}
-        <button onClick={onStartOver}>start over</button>
       </div>
     </div>
   )

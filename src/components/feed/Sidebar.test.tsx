@@ -4,12 +4,14 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { Sidebar } from './Sidebar'
 import type { NewsFeed } from '../../api/types'
-import * as news from '../../api/news'
+import * as news from '../../api/native'
 
 let root: Root
 let container: HTMLDivElement
 const onSelect = vi.fn()
-const onMetaChanged = vi.fn()
+const mutate = vi.fn(async (write: () => Promise<unknown>) => {
+  await write()
+})
 const feed = (id: number, title: string, folderId: number | null): NewsFeed =>
   ({ id, title, folderId, unreadCount: 2 }) as NewsFeed
 const grouped = feed(1, 'Folder feed', 9)
@@ -19,7 +21,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   localStorage.clear()
   onSelect.mockClear()
-  onMetaChanged.mockClear()
+  mutate.mockClear()
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
@@ -35,14 +37,13 @@ const render = async (feeds: NewsFeed[]) =>
     root.render(
       <Sidebar
         feeds={new Map(feeds.map((entry) => [entry.id, entry]))}
-        folders={[{ id: 9, name: 'Folder', parentId: null, opened: true }]}
+        folders={[{ id: 9, name: 'Folder' }]}
         items={[]}
         view={{ kind: 'all' }}
         onSelect={onSelect}
-        settings={{ baseUrl: '', user: 'fixture', appPassword: 'fixture' }}
+        mutate={mutate}
         showFavicons={false}
         rarityStats={new Map()}
-        onMetaChanged={onMetaChanged}
       />,
     ),
   )
@@ -67,7 +68,9 @@ it('groups unfiled feeds under a non-interactive heading', async () => {
 })
 
 it('adds a feed from an empty folder with the destination preselected, then refreshes and closes', async () => {
-  const create = vi.spyOn(news, 'createFeed').mockResolvedValue({ feeds: [] })
+  const create = vi
+    .spyOn(news, 'createFeed')
+    .mockResolvedValue({} as Awaited<ReturnType<typeof news.createFeed>>)
   await render([])
   const folder = container.querySelector<HTMLButtonElement>('[data-folder-id="9"]')!
   await act(async () =>
@@ -96,20 +99,15 @@ it('adds a feed from an empty folder with the destination preselected, then refr
       .querySelector('form')!
       .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })),
   )
-  expect(create).toHaveBeenCalledExactlyOnceWith(
-    { baseUrl: '', user: 'fixture', appPassword: 'fixture' },
-    'https://example.com/feed',
-    9,
-    undefined,
-  )
-  expect(onMetaChanged).toHaveBeenCalledOnce()
+  expect(create).toHaveBeenCalledExactlyOnceWith('https://example.com/feed', 9)
+  expect(mutate).toHaveBeenCalledOnce()
   expect(document.querySelector('[role="dialog"]')).toBeNull()
   expect(document.activeElement).toBe(folder)
 })
 
 it('a dismissed pending create refreshes metadata without closing a reopened same-folder form', async () => {
-  let resolve!: (value: { feeds: NewsFeed[] }) => void
-  const request = new Promise<{ feeds: NewsFeed[] }>((yes) => {
+  let resolve!: (value: Awaited<ReturnType<typeof news.createFeed>>) => void
+  const request = new Promise<Awaited<ReturnType<typeof news.createFeed>>>((yes) => {
     resolve = yes
   })
   vi.spyOn(news, 'createFeed').mockReturnValue(request)
@@ -146,8 +144,8 @@ it('a dismissed pending create refreshes metadata without closing a reopened sam
   )
   await openAdd()
   await fillUrl('https://example.com/new-feed')
-  await act(async () => resolve({ feeds: [] }))
-  expect(onMetaChanged).toHaveBeenCalledOnce()
+  await act(async () => resolve({} as Awaited<ReturnType<typeof news.createFeed>>))
+  expect(mutate).toHaveBeenCalledOnce()
   expect(document.querySelector('[role="dialog"]')).not.toBeNull()
   expect(document.querySelector<HTMLInputElement>('input[type="url"]')?.value).toBe(
     'https://example.com/new-feed',

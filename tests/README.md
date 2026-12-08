@@ -1,3 +1,27 @@
+# Native preview smoke (Go + Vite + Chromium)
+
+From the repository root, pass an existing Playwright module and Chromium:
+
+```sh
+PLAYWRIGHT_MODULE=/path/to/node_modules/playwright \
+CHROMIUM_PATH=/path/to/chromium \
+GOMAXPROCS=2 GOFLAGS=-p=2 RAYON_NUM_THREADS=2 \
+nix develop --command node tests/native-preview.browser.mjs
+```
+
+The runner builds and starts the real Go binary and starts Vite on separate
+loopback ports. It seeds a disposable SQLite database with synthetic articles
+and a feed whose poll is disabled for the test, and blocks non-fixture browser
+traffic. It checks bounded startup, shared IndexedDB detail across two tabs with
+one detail GET, transient Retry, terminal 404 return/URL clearing, older
+unread/starred paging, read/star persistence, folder creation, feed
+rename/reload/delete and cascade. A simulated 401 exercises the app's sign-in
+gate. Separately, a loopback-only fixture sends an actual HTTP Basic challenge
+and verifies navigation and app reload using browser-supplied synthetic
+credentials in a fresh context. It does not exercise the manual browser prompt,
+live accounts, live feeds, or Caddy. Native replay/bootstrap/auth tests are in
+Vitest.
+
 # Browser regression: article table centering
 
 `article-tables.mjs` renders the real `ItemView` with narrow, multi-column and
@@ -51,8 +75,8 @@ frame at scroll position zero, adds no highlight, and opens an unwanted popup.
 
 # Dialog accessibility regression
 
-`dialogs.browser.mjs` starts a temporary Vite server and drives the real Settings,
-Add and Feed settings components via Chromium's raw CDP protocol and Node's
+`dialogs.browser.mjs` starts a temporary Vite server and drives the real Settings and
+Add components (plus an isolated Base UI dialog probe) via Chromium's raw CDP protocol and Node's
 built-in WebSocket. No Playwright installation, API credentials or new dependency
 is required. The fixture never submits API writes.
 
@@ -67,18 +91,14 @@ restored focus, all dismissal paths, backdrop-vs-content/drag clicks, blocked
 background article clicks, accessible dialog names and CSS field description,
 and small-viewport scrolling in both themes. It additionally checks dynamic Settings
 editor/reset transitions, pointer opening, rapid reopen, reverse backdrop drags,
-restored iframe interaction, and all four Settings↔Add/feed-settings mixed-owner
-Escape cases. Mixed checks are mandatory, not opt-in. The expanded feed-auth form also checks
-labelled/masked optional credentials, clearing on reopen, small-viewport containment
-and keyboard wrapping without submitting an API write. All non-fixture requests
-are blocked before navigation, including same-origin `/apps` GETs that Vite would
-otherwise proxy to the real News server. A synthetic fulltext request verifies
-that block. Optional artifacts include JSON results and desktop/dark/light
+restored iframe interaction, and all four Settings↔Add/probe mixed-owner
+Escape cases. Mixed checks are mandatory, not opt-in. All native API requests are blocked
+before navigation; a synthetic bootstrap GET verifies that block. Optional artifacts include JSON results and desktop/dark/light
 screenshots. The fixture uses StrictMode, like the app. Parent-side scripted iframe
 focus is recorded as a diagnostic only: Chromium permits it in the unchanged native
 baseline too; it is not an adversarial inertness or sandbox guarantee.
 
-Settings, Add and Feed settings use Base UI with a shared active-owner stack.
+Settings, Add and the test probe use Base UI with a shared active-owner stack.
 The fixture also retains a real isolated native Dialog probe, including both
 native/Base cover directions, covered-owner removal and atomic replacements. The runner distinguishes mounted forms from the one presented
 owner and checks both sides of Escape, preserved fields, removed covered owners,
@@ -90,8 +110,7 @@ as historical evidence, not the current decision.
 
 The React/jsdom tests in `src/components/ui/Dialog.test.tsx` cover lifecycle,
 cancel handling, Tab handler wiring, backdrop decisions, custom CSS callbacks,
-existing Add/feed settings busy/error/success flows, feed-credential submission,
-retry/clearing behavior, and the unsupported-instance hint. jsdom has no native
+native Add busy/error/success flows. jsdom has no native
 `showModal`, inertness, layout or default Tab navigation: those are explicitly
 shimmed, not claimed as browser evidence. Native modality and user keyboard
 behavior are verified by the separate Chromium run. `BaseDialog.test.tsx` and
@@ -152,19 +171,14 @@ nix develop --command node tests/error-toast.browser.mjs
 ```
 
 This is a bounded component/browser regression, not a live account check or a
-screen-reader announcement test. `src/hooks.errors.test.tsx` separately exercises
-the real store hook, reader and toast with mocked API/data operations: extraction
-rejections stay local, 401 still invalidates authentication, stale-session
-failures cannot report, and dismissed consecutive errors stay deduplicated
-through background polling. The toast has no auto-dismiss timer; reset/logout
-and unmount invalidate its session and clear the error/dedup state.
+screen-reader announcement test. Native API error/auth boundaries are checked in `src/api/client.test.ts` and
+native replay and mutation behavior in `src/nativeReader.test.ts`.
 
 # Browser regression: feed menu and Base controls
 
 `feed-controls.browser.mjs` renders the real StrictMode Sidebar/FeedRow, Add,
-Settings and shared controls. Fixture-only Vite module mocks replace News writes,
-mark-read and clipboard operations; all non-fixture traffic and every /apps path
-(including a synthetic fulltext GET probe) are blocked before navigation.
+Settings and shared controls. Fixture-only Vite module mocks replace native writes and clipboard operations;
+all non-fixture traffic and native API paths are blocked before navigation.
 
 ```sh
 PLAYWRIGHT_MODULE=/path/to/node_modules/playwright \
@@ -176,9 +190,8 @@ nix develop --command node tests/feed-controls.browser.mjs
 Checks include pointer/keyboard context invocation and collision bounds, managed
 submenu keys/scrolling, no selection/clickthrough, deferred write errors/retry and
 duplicate guards, native prompt/confirm cancellation, folder rename cancellation/error/retry and trimmed payloads, pointer/keyboard folder Add handoff with a preselected destination and focus restoration, 700ms copy acknowledgement
-and stale lifetime isolation, settings handoff to replaced/removed persistent
-rows, typed Select/RadioGroup values (including 0/false), modal Select layering
-and Escape, checkbox booleans, Tooltip keyboard labels, keyboard Tabs/auth clearing
+and stale lifetime isolation, typed Select/RadioGroup values (including 0/false), modal Select layering
+and Escape, checkbox booleans, Tooltip keyboard labels, keyboard Tabs
 and busy Add cover/uncover. Toast replacement and persistence beyond five seconds
 are exercised without replacing app error/session ownership. Existing error-toast
 and session tests remain separate. Menu geometry compares page width to the
@@ -328,7 +341,7 @@ indicators, close/external-link/copy controls and missing-feed RSS fallback.
 Decorative SVGs stay hidden from assistive technology; the owning controls retain
 their accessible labels and actions. Filled and outline icons preserve state.
 
-The custom Dripfeed favicon and real feed favicons are branding/content, not
+The custom Dripfeed favicon and fixture feed favicons are branding/content, not
 generic control icons; they remain unchanged. Browser-drawn native checkbox
 chrome also remains native. Article HTML and content imagery are not rewritten.
 

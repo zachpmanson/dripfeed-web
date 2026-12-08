@@ -2,14 +2,24 @@ import { Dialog as NativeDialog } from '../../src/components/ui/Dialog'
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AddModal } from '../../src/components/feed/AddModal'
-import { FeedSettingsModal } from '../../src/components/feed/FeedSettingsModal'
+import { BaseDialog } from '../../src/components/ui/BaseDialog'
 import { SettingsModal } from '../../src/components/settings/SettingsModal'
-import type { NewsFeed } from '../../src/api/types'
 import '../../src/index.css'
 
 const noop = () => {}
-const settings = { baseUrl: '', user: 'test', appPassword: 'test' }
-const feed = { id: 42, title: 'Example feed', fullTextEnabled: false } as NewsFeed
+function FeedSettingsProbe({ onClose }: { onClose: () => void }) {
+  return (
+    <BaseDialog labelledBy="fixture-feed-title" onClose={onClose} restoreFocusTo="#feed">
+      <h2 id="fixture-feed-title">Feed settings — Example feed</h2>
+      <button aria-label="close" onClick={onClose}>
+        Close
+      </button>
+      <label>
+        Fixture value <input type="text" />
+      </label>
+    </BaseDialog>
+  )
+}
 function Harness() {
   const [open, setOpen] = useState('')
   const [css, setCss] = useState('p { color: red; }')
@@ -87,26 +97,24 @@ function Harness() {
           onShowFavicons={noop}
           onSingleClickRead={noop}
           onDimBoilerplate={noop}
-          onLogout={noop}
           onClose={stack === 'settings' ? () => setStack('') : close}
         />
       )}
       {(open === 'add' || stack === 'add') && (
         <AddModal
-          settings={settings}
+          mutate={async () => {
+            throw new Error('Fixture does not submit writes')
+          }}
           folders={[]}
           onClose={stack === 'add' ? () => setStack('') : close}
           onCreated={noop}
         />
       )}
       {(open === 'feed' || stack === 'feed' || extra === 'feed') && (
-        <FeedSettingsModal
-          settings={settings}
-          feed={feed}
+        <FeedSettingsProbe
           onClose={
             extra === 'feed' ? () => setExtra('') : stack === 'feed' ? () => setStack('') : close
           }
-          onChanged={noop}
         />
       )}
     </>

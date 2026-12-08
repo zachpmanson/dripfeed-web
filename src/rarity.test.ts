@@ -1,34 +1,29 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { NewsItem } from './api/types'
-import { FEED_WINDOW } from './api/sync'
+import { FEED_WINDOW } from './rarity'
 import { feedGaps, rarityMultipliers, rarityStats, sortByRarity } from './rarity'
+import { filterView } from './selectors'
 
 function item(id: number, feedId: number, pubDate: number | null): NewsItem {
   return {
     id,
     feedId,
     pubDate,
-    guid: String(id),
-    guidHash: String(id),
+
     url: '',
     title: '',
     author: null,
-    updatedDate: null,
+
     body: '',
     enclosureMime: null,
     enclosureLink: null,
     mediaThumbnail: null,
-    mediaDescription: null,
+
     unread: true,
     starred: false,
-    filtered: false,
-    lastModified: 0,
+
     rtl: false,
     intro: null,
-    fingerprint: null,
-    categories: [],
-    sharedBy: null,
-    sharedByDisplayName: null,
   }
 }
 
@@ -81,7 +76,7 @@ function expectEquivalent(items: NewsItem[]) {
     const sa = score(a)
     const sb = score(b)
     if (sa !== sb) return sa - sb
-    return (b.pubDate ?? 0) - (a.pubDate ?? 0)
+    return (b.pubDate || -Infinity) - (a.pubDate || -Infinity) || b.id - a.id
   })
   expect(sortByRarity(items, undefined, now)).toEqual(sorted)
   expect(sortByRarity(items, multipliers, now)).toEqual(sorted)
@@ -104,6 +99,17 @@ function shuffled<T>(values: T[], next: () => number): T[] {
   return out
 }
 
+it.each(['newest', 'rarity'] as const)(
+  'sorts equal dates and undated articles by descending numeric ID in %s mode',
+  (mode) => {
+    const input = [item(2, 1, 500), item(3, 2, null), item(11, 1, 500), item(20, 2, null)]
+    const rank = (rows: NewsItem[]) =>
+      filterView(rows, { kind: 'all' }, mode, 'all').map((row) => row.id)
+    expect(rank(input)).toEqual([11, 2, 20, 3])
+    expect(rank([...input].reverse())).toEqual([11, 2, 20, 3])
+  },
+)
+
 describe('bounded feed gap samples', () => {
   it('preserves filtering, duplicates, and neutral feeds with fewer than two dated entries', () => {
     const items = [
@@ -124,7 +130,7 @@ describe('bounded feed gap samples', () => {
     expectEquivalent(items)
   })
 
-  it('matches the old reference exactly across deterministic shuffled mixed-feed histories', () => {
+  it('matches the reference with explicit ID tie-breaking across shuffled mixed-feed histories', () => {
     for (let seed = 1; seed <= 32; seed++) {
       const next = random(seed)
       const items = Array.from({ length: 1_600 }, (_, id) => {

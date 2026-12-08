@@ -1,6 +1,6 @@
 # Dripfeed native API (v1)
 
-A single-user Go HTTP service with a local SQLite database. It does not change the existing frontend or its Nextcloud integration.
+A single-user Go HTTP service with a local SQLite database. This worktree includes a same-origin native-only Web preview; see the [frontend README](../README.md) for isolated local startup. There is no automatic legacy migration.
 
 ## Run and check
 
@@ -43,6 +43,8 @@ Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated int
 
 For sync, bootstrap into a new/cleared local cache. Apply changes in `seq` order: `{seq,kind,id,op,record}` with kind `folder`, `feed`, or `article`; `upsert` replaces metadata by ID, `delete` omits `record`. A feed tombstone **also removes all cached articles for that feed**; there are no individual tombstones for that cascade. Apply records and save the returned `cursor` together, repeat immediately if `has_more`, otherwise poll from that cursor later. An empty page echoes `after`. A cursor ahead of the latest sequence returns `409`: discard the cache and bootstrap again. A restore that overlaps sequence numbers cannot be detected by that check; re-bootstrap after any reset or restore. The log currently has no pruning, and deleting a feed does not purge earlier metadata from it.
 
+For the web preview, close all preview tabs **before** switching, restoring, or resetting the database, then clear the preview origin's native IndexedDB cache before reopening. Leaving tabs open during a database change is unsupported. Cursor-ahead `409` still triggers rebootstrap where detectable. A server generation precondition (especially for writes) is desirable before production; it is not part of this preview protocol.
+
 ## Caddy routing contract (future, not configured here)
 
 Serve this API on the **same HTTPS origin** as the web app. Protect both `/api` and `/api/*` (all methods, **including reads**) with the existing Caddy Basic Auth using `creds.zach` as on the Stash vhost. Do not change `/apps/*`. Preserve the full request path and `Origin` when proxying to a separately agreed loopback port (`8787` is a local default, not a deployment decision). Caddy terminates TLS and must strip downstream `Authorization` before proxying (e.g. `header_up -Authorization`); send no credential or identity headers to the backend. Set `-origin` to the exact serialized public origin, e.g. `https://feeds.example.org` without a trailing slash. There is no backend auth or CORS, so do not expose its listener or route around Basic Auth. Other local processes can access the loopback listener. If local workloads are not all trusted, use a permission-restricted Unix socket or equivalent isolation before going live.
@@ -55,4 +57,4 @@ Feed requests are credential-free HTTP(S) on standard ports with no ambient prox
 
 Before deployment, verify egress controls that prevent the worker from reaching internal, platform, and operator-only destinations over either address family, including any such addresses outside private IP ranges. Monitor the DB and set a filesystem storage budget with headroom for SQLite transactions; both article history and the change log grow over time.
 
-Not included: graph, imports/migrations from legacy services, client integration, auto-discovery, manual refresh, enclosures/media proxy, content refresh for known entries, retention, or multi-user support.
+Not included: graph, imports/migrations from legacy services, auto-discovery, manual refresh, enclosures/media proxy, content refresh for known entries, retention, or multi-user support.

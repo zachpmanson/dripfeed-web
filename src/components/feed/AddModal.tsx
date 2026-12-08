@@ -4,13 +4,13 @@ import { useEffect, useId, useRef, useState } from 'react'
 import { BaseDialog as Dialog } from '../ui/BaseDialog'
 import { IconX } from '@tabler/icons-react'
 import type { NewsFolder } from '../../api/types'
-import type { Settings } from '../../settings'
-import { createFeed, createFolder } from '../../api/news'
-import { supportsAppProxy } from '../../api/client'
+import { createFeed, createFolder } from '../../api/native'
+import { apiErrorMessage } from '../../api/client'
+import type { RunMutation } from '../../store'
 
 interface Props {
   folders: NewsFolder[]
-  settings: Settings
+  mutate: RunMutation
   initialFolderId?: number | null
   onClose: () => void
   onCreated: (kind: 'feed' | 'folder') => void
@@ -20,20 +20,15 @@ type Tab = 'feed' | 'folder'
 
 /**
  * "+" modal in the header: add a new feed (URL + optional folder) or create
- * a new folder. Both POST to the News API; onCreated triggers a meta
+ * a new folder. Both POST to the native API; onCreated triggers a meta
  * refresh so the sidebar picks up the new item.
  */
-export function AddModal({ folders, settings, initialFolderId = null, onClose, onCreated }: Props) {
+export function AddModal({ folders, mutate, initialFolderId = null, onClose, onCreated }: Props) {
   const titleId = useId()
-  const authHintId = useId()
-  const canUseFeedAuth = supportsAppProxy(settings)
   const inputRef = useRef<HTMLInputElement>(null)
   const [tab, setTab] = useState<Tab>('feed')
   const [url, setUrl] = useState('')
   const [folderId, setFolderId] = useState<number | null>(initialFolderId)
-  const [useFeedAuth, setUseFeedAuth] = useState(false)
-  const [feedUser, setFeedUser] = useState('')
-  const [feedPassword, setFeedPassword] = useState('')
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -42,12 +37,6 @@ export function AddModal({ folders, settings, initialFolderId = null, onClose, o
   useEffect(() => {
     inputRef.current?.focus()
   }, [tab])
-
-  const clearFeedAuth = () => {
-    setUseFeedAuth(false)
-    setFeedUser('')
-    setFeedPassword('')
-  }
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -58,25 +47,19 @@ export function AddModal({ folders, settings, initialFolderId = null, onClose, o
     try {
       if (tab === 'feed') {
         if (!url.trim()) throw new Error('Enter a feed URL')
-        await createFeed(
-          settings,
-          url.trim(),
-          folderId,
-          useFeedAuth ? { user: feedUser, password: feedPassword } : undefined,
-        )
-        clearFeedAuth()
+        await mutate(() => createFeed(url.trim(), folderId))
         setDone('Feed added.')
         onCreated('feed')
       } else {
         if (!name.trim()) throw new Error('Enter a folder name')
-        await createFolder(settings, name.trim())
+        await mutate(() => createFolder(name.trim()))
         setDone('Folder created.')
         onCreated('folder')
       }
       setUrl('')
       setName('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(apiErrorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -109,7 +92,6 @@ export function AddModal({ folders, settings, initialFolderId = null, onClose, o
         onValueChange={(next) => {
           if (busy || (next !== 'feed' && next !== 'folder')) return
           setTab(next)
-          if (next === 'folder') clearFeedAuth()
         }}
       >
         <Tabs.List
@@ -158,49 +140,6 @@ export function AddModal({ folders, settings, initialFolderId = null, onClose, o
                     ]}
                   />
                 </label>
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={useFeedAuth}
-                    disabled={busy || !canUseFeedAuth}
-                    aria-describedby={authHintId}
-                    onChange={(e) => {
-                      if (e.target.checked) setUseFeedAuth(true)
-                      else clearFeedAuth()
-                    }}
-                  />
-                  Use HTTP Basic Auth
-                </label>
-                <p id={authHintId} className="text-xs text-app-muted">
-                  {canUseFeedAuth
-                    ? 'Optional feed credentials, not your Nextcloud login. Nextcloud stores them to fetch this feed.'
-                    : 'Password-protected feeds require the app-root /apps proxy. This Nextcloud URL is unsupported; ordinary feeds can still be added.'}
-                </p>
-                {useFeedAuth && (
-                  <>
-                    <label className="field">
-                      Feed username
-                      <input
-                        type="text"
-                        value={feedUser}
-                        onChange={(e) => setFeedUser(e.target.value)}
-                        autoComplete="off"
-                        required
-                        disabled={busy}
-                      />
-                    </label>
-                    <label className="field">
-                      Feed password
-                      <input
-                        type="password"
-                        value={feedPassword}
-                        onChange={(e) => setFeedPassword(e.target.value)}
-                        autoComplete="new-password"
-                        disabled={busy}
-                      />
-                    </label>
-                  </>
-                )}
               </>
             ) : (
               <label className="field">

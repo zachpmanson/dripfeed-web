@@ -1,5 +1,5 @@
 import type { NewsItem } from './api/types'
-import { sortByRarity } from './rarity'
+import { compareByPublication, sortByRarity } from './rarity'
 import type { ShowMode, SortMode, View } from './views'
 
 /** Count unread items (optionally filtered to one feed) in a loaded list. */
@@ -58,7 +58,7 @@ export function filterView(
   let ranked =
     sortMode === 'rarity'
       ? sortByRarity(list, rarityMultipliers)
-      : [...list].sort((a, b) => (b.pubDate ?? 0) - (a.pubDate ?? 0))
+      : [...list].sort(compareByPublication)
 
   // Unread priority is a view option, not a sort: preserve each group's order.
   if (showMode === 'priority') {

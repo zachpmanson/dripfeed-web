@@ -27,7 +27,7 @@ export default function FeedRow({
     <FeedContextMenu feed={feed} menu={menu}>
       <button
         data-feed-id={feed.id}
-        title={tooltip}
+        title={feed.pollError ? `Feed refresh failed: ${feed.pollError}` : tooltip}
         className={`feed-row ${sidebarItemClassName(active)}`}
         aria-current={active ? 'page' : undefined}
         onClick={onSelect}
@@ -36,7 +36,11 @@ export default function FeedRow({
           {showFavicons && <FeedIcon feed={feed} size={14} />}
           <span className="feed-name truncate">{feed.title}</span>
         </span>
-        {n > 0 && <span className="count">{n}</span>}
+        {n > 0 && (
+          <span className="count" title="Loaded unread articles">
+            {n}
+          </span>
+        )}
       </button>
     </FeedContextMenu>
   )
