@@ -1,0 +1,10 @@
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Media fixture Atom</title><id>urn:feed:media-atom</id><icon>brand/icon.png</icon>
+  <entry>
+    <title>Atom attachments</title><id>urn:fixture:entry</id><link href="posts/story"/>
+    <link rel="enclosure" href="art/ignore.svg" type="image/svg+xml"/>
+    <link rel="enclosure" href="art/attachment.jpg" type="image/jpeg"/>
+    <link rel="enclosure" href="https://user:password@cdn.example.org/movie" type="video/mp4"/>
+    <link rel="enclosure" href="video/movie.mp4" type="video/mp4"/>
+  </entry>
+</feed>

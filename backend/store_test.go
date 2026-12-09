@@ -95,8 +95,8 @@ CREATE TRIGGER articles_unread_insert AFTER INSERT ON articles BEGIN SELECT 1; E
 	}
 
 	db := dbForTest(t, path) // succeeds only if the earlier ALTER was rolled back
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 4 {
-		t.Fatalf("v4 not recorded: %d, %v", version, err)
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 5 {
+		t.Fatalf("v5 not recorded: %d, %v", version, err)
 	}
 	if snap, err := bootstrap(ctx, db, 0); err != nil || snap.Cursor != 12 || len(snap.Feeds) != 2 ||
 		len(snap.Articles) != 0 || len(snap.UnreadCounts) != 1 || snap.UnreadCounts[1] != 1 {

@@ -1,0 +1,24 @@
+<rss version="2.0" xmlns:mr="http://search.yahoo.com/mrss/"><channel>
+  <title>Media fixture RSS</title><link>https://publisher.example.org/</link><description>Fixture only</description>
+  <image><url>art/icon.png</url><title>Fixture icon</title><link>https://publisher.example.org/</link></image>
+  <item>
+    <guid isPermaLink="false">rss-uuid</guid><title>RSS enclosures</title><link>stories/report</link>
+    <description><![CDATA[<p>RSS excerpt <img src="../inline.png" alt="Inline photo"></p>]]></description>
+    <enclosure url="inline.png" type="image/png" length="100"/>
+    <enclosure url="audio/story.mp3" type="audio/mpeg" length="1000"/>
+  </item>
+  <item>
+    <guid isPermaLink="false">mrss-uuid</guid><title>Media RSS linkless entry</title>
+    <description><![CDATA[<p>Media RSS excerpt <img src="separate.png" alt="Feed-root photo"></p>]]></description>
+    <mr:group>
+      <mr:content url="movie/story.mp4" type="video/mp4"/>
+      <mr:content url="art/group.png" medium="image"/>
+      <mr:thumbnail url="art/ignore.png"/>
+    </mr:group>
+  </item>
+  <item>
+    <guid isPermaLink="false">mrss-direct-uuid</guid><title>Direct Media RSS</title>
+    <mr:content url="javascript:invalid" type="image/png"/>
+    <mr:content url="art/direct.jpg" type="image/jpeg"/>
+  </item>
+</channel></rss>

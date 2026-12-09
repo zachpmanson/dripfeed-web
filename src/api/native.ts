@@ -16,6 +16,7 @@ export interface FeedRecord {
   last_success: number | null
   poll_error: string
   full_text_enabled?: boolean
+  icon_revision?: number
 }
 
 export interface ArticleRecord {
@@ -55,10 +56,25 @@ export const fetchBootstrap = () => request<Bootstrap>('/bootstrap?recent=10')
 export const fetchChanges = (after: number) =>
   request<ChangePage>(`/changes?after=${after}&limit=200`)
 export const fetchArticle = (id: number) =>
-  request<ArticleRecord & { content: string }>(`/articles/${id}`)
+  request<ArticleRecord & { content: string; content_base?: string; attachment_url?: string }>(
+    `/articles/${id}`,
+  )
+
+interface ArticleBody {
+  html: string
+  base_url: string
+}
 
 export const fetchFulltext = (id: number) =>
-  request<{ html: string; base_url: string }>(`/articles/${id}/fulltext`, 'POST', {})
+  request<ArticleBody>(`/articles/${id}/fulltext`, 'POST', {})
+
+export const fetchArticleImages = (id: number, extracted: boolean, signal: AbortSignal) =>
+  request<ArticleBody & { images: unknown }>(
+    `/articles/${id}/images`,
+    'POST',
+    { fulltext: extracted },
+    signal,
+  )
 
 export interface HistoryScope {
   key: string

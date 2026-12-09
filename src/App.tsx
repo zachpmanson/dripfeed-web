@@ -197,6 +197,7 @@ export default function App() {
               articleId={detailId}
               loadArticle={store.actions.openArticle}
               loadFulltext={store.actions.openFulltext}
+              loadImages={store.actions.openImages}
               autoExtract={
                 selectedId !== null &&
                 readerItem !== null &&

@@ -26,11 +26,17 @@ subscription with a separate synthetic pair. It checks keyboard entry, password
 masking, HTTPS validation and form resets. It checks that dismissal before POST
 skips the write, an in-flight POST cannot close a newer Add form, and create
 output, OPML, URL, local/session storage and IndexedDB contain no feed credential
-canary. A
-fixture-only SQLite trigger parks new subscriptions so this browser test never
-contacts a publisher. The Go transport/authentication tests use synthetic DNS
+canary. A fixture-only SQLite trigger parks new subscriptions so this browser test
+never contacts a publisher. The Go transport/authentication tests use synthetic DNS
 and in-memory TLS. No manual browser prompt, live accounts, live feeds or Caddy
 are exercised. Native replay/bootstrap/auth tests are in Vitest.
+
+Reader media checks exercise the real API's fail-closed path with a reserved
+hostname, plus mocked **successful** media payloads in Chromium: PNG decode,
+no remote browser requests, preview and variant isolation, the safe attachment
+link, and favicon visibility in all three surfaces. Independent Go fixtures
+exercise RSS/Atom/Media RSS ingestion, ID scope, checked image transport,
+re-encoding, limits and icon caching using injected connections.
 
 # Browser regression: article table centering
 

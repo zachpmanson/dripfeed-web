@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -169,24 +170,42 @@ type fetched struct {
 
 type fetcher func(context.Context, string, validators) (fetched, error)
 
+type fetchProfile struct {
+	accept  string
+	kinds   []string
+	timeout time.Duration
+	maxBody int
+}
+
+var (
+	feedProfile = fetchProfile{"application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1", nil, 12 * time.Second, maxFeedBody}
+	htmlProfile = fetchProfile{"text/html", []string{"text/html"}, 5 * time.Second, maxPageHTML}
+)
+
 func safeFetcher(lookup resolver, connect connector) fetcher {
 	return rssFetcher{newFeedTransport(lookup, connect)}.request(nil)
 }
 
 func articleFetcher(lookup resolver, connect connector, origin string) fetcher {
+	return resourceFetcher(lookup, connect, htmlProfile, origin)
+}
+
+// Extraction and raster media share the pinned transport and never use feed credentials.
+func resourceFetcher(lookup resolver, connect connector, profile fetchProfile, origin string) fetcher {
+	return pinnedFetcher(newFeedTransport(lookup, connect), profile, origin, nil)
+}
+
+func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin string, credentials *feedCredentials) fetcher {
 	app, _ := url.Parse(origin)
 	appHost := ""
 	if app != nil {
 		appHost = strings.TrimSuffix(strings.ToLower(app.Hostname()), ".")
 	}
-	return pinnedFetcher(newFeedTransport(lookup, connect), true, appHost, nil)
-}
-
-func pinnedFetcher(transport http.RoundTripper, articleHTML bool, appHost string, credentials *feedCredentials) fetcher {
+	isFeed := profile.kinds == nil
 	validate := func(raw string) (*url.URL, error) {
 		u, err := feedURL(raw)
-		if err == nil && articleHTML && u.Hostname() == appHost {
-			return nil, errors.New("article site is not allowed")
+		if err == nil && !isFeed && u.Hostname() == appHost {
+			return nil, errors.New("resource site is not allowed")
 		}
 		return u, err
 	}
@@ -195,20 +214,14 @@ func pinnedFetcher(transport http.RoundTripper, articleHTML bool, appHost string
 		if credentials != nil {
 			req.SetBasicAuth(credentials.username, credentials.password)
 		}
-		if articleHTML {
-			req.Header.Set("Accept", "text/html")
+		req.Header.Set("Accept", profile.accept)
+		if !isFeed {
 			req.Header.Set("Accept-Encoding", "identity")
-		} else {
-			req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1")
 		}
-	}
-	timeout, maxBody := 12*time.Second, maxFeedBody
-	if articleHTML {
-		timeout, maxBody = 5*time.Second, maxPageHTML
 	}
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   timeout,
+		Timeout:   profile.timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 3 {
 				return errors.New("too many feed redirects")
@@ -244,10 +257,10 @@ func pinnedFetcher(transport http.RoundTripper, articleHTML bool, appHost string
 			return fetched{}, errors.New("invalid feed request")
 		}
 		setHeaders(req)
-		if !articleHTML && credentials == nil && previous.ETag != "" {
+		if isFeed && credentials == nil && previous.ETag != "" {
 			req.Header.Set("If-None-Match", previous.ETag)
 		}
-		if !articleHTML && credentials == nil && previous.LastModified != "" {
+		if isFeed && credentials == nil && previous.LastModified != "" {
 			req.Header.Set("If-Modified-Since", previous.LastModified)
 		}
 		resp, err := client.Do(req)
@@ -256,7 +269,7 @@ func pinnedFetcher(transport http.RoundTripper, articleHTML bool, appHost string
 		}
 		defer resp.Body.Close()
 		result := fetched{URL: resp.Request.URL}
-		if !articleHTML && credentials == nil && resp.Request.Response == nil {
+		if isFeed && credentials == nil && resp.Request.Response == nil {
 			result.Validators = validators{ETag: shortHeader(resp.Header.Get("ETag")), LastModified: shortHeader(resp.Header.Get("Last-Modified"))}
 			if resp.StatusCode == http.StatusNotModified && previous != (validators{}) {
 				result.NotModified = true
@@ -278,21 +291,21 @@ func pinnedFetcher(transport http.RoundTripper, articleHTML bool, appHost string
 		if enc := resp.Header.Values("Content-Encoding"); len(enc) > 0 && (len(enc) != 1 || !strings.EqualFold(enc[0], "identity")) {
 			return fetched{}, errors.New("feed used an unsupported content encoding")
 		}
-		if articleHTML {
+		if !isFeed {
 			kind, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-			if err != nil || kind != "text/html" || len(resp.Header.Values("Content-Type")) != 1 {
-				return fetched{}, errors.New("expected an HTML page")
+			if err != nil || !slices.Contains(profile.kinds, kind) || len(resp.Header.Values("Content-Type")) != 1 {
+				return fetched{}, errors.New("response used an unsupported content type")
 			}
 			result.ContentType = resp.Header.Get("Content-Type")
 		}
-		if resp.ContentLength > int64(maxBody) {
+		if resp.ContentLength > int64(profile.maxBody) {
 			return fetched{}, errors.New("response body exceeds byte limit")
 		}
-		result.Body, err = io.ReadAll(io.LimitReader(resp.Body, int64(maxBody)+1))
+		result.Body, err = io.ReadAll(io.LimitReader(resp.Body, int64(profile.maxBody)+1))
 		if err != nil {
 			return fetched{}, errors.New("could not read feed body")
 		}
-		if len(result.Body) > maxBody {
+		if len(result.Body) > profile.maxBody {
 			return fetched{}, errors.New("response body exceeds byte limit")
 		}
 		return result, nil
@@ -322,7 +335,7 @@ func (f rssFetcher) private(ctx context.Context, raw string, credentials feedCre
 }
 
 func (f rssFetcher) request(credentials *feedCredentials) fetcher {
-	return pinnedFetcher(f.transport, false, "", credentials)
+	return pinnedFetcher(f.transport, feedProfile, "", credentials)
 }
 
 func shortHeader(s string) string {

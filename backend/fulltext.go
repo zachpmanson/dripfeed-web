@@ -161,7 +161,8 @@ func boundedTokens(ctx context.Context, input []byte) bool {
 
 // Bound recursion before Readability's DOM passes. The HTML parser handles
 // implied/omitted end tags; a tokenizer alone can't measure real tree depth.
-// Drop non-prose subtrees before extraction, not after they affect scoring.
+// Drop non-prose subtrees before extraction. Keep inert image references for
+// the ID-scoped image action; the reader sanitizer drops them by default.
 func prepareProse(ctx context.Context, node *html.Node, depth int) bool {
 	if depth > maxPageDepth || ctx.Err() != nil {
 		return false
@@ -182,15 +183,6 @@ func prepareProse(ctx context.Context, node *html.Node, depth int) bool {
 			case "script", "style", "link", "meta", "base", "noscript", "template", "iframe", "object", "embed", "form", "audio", "video":
 				node.RemoveChild(child)
 				continue
-			case "img":
-				for _, attr := range child.Attr {
-					if attr.Key == "alt" && len(attr.Val) <= maxFeedURL {
-						node.InsertBefore(&html.Node{Type: html.TextNode, Data: attr.Val}, child)
-						break
-					}
-				}
-				node.RemoveChild(child)
-				continue
 			}
 			attrs := child.Attr[:0]
 			for _, attr := range child.Attr {
@@ -200,6 +192,10 @@ func prepareProse(ctx context.Context, node *html.Node, depth int) bool {
 				switch attr.Key {
 				case "id", "class", "name", "href", "role", "aria-hidden", "hidden", "style", "colspan", "rowspan":
 					attrs = append(attrs, attr)
+				case "src", "alt":
+					if child.Data == "img" {
+						attrs = append(attrs, attr)
+					}
 				}
 			}
 			child.Attr = attrs

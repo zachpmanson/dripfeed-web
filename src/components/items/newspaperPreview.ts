@@ -23,38 +23,6 @@ export function plainExcerpt(html: string, limit = 320): string {
   return characters.slice(0, limit).join('').trimEnd() + '…'
 }
 
-export function safeImageUrl(value: string | null | undefined, base: string): string | null {
-  if (!value?.trim()) return null
-  try {
-    // An unsafe article URL must not become a base for a relative resource.
-    const baseUrl = new URL(base)
-    const safeBase = ['http:', 'https:'].includes(baseUrl.protocol) ? baseUrl.href : undefined
-    const url = new URL(value, safeBase)
-    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
-      ? url.href
-      : null
-  } catch {
-    // Absolute metadata is still useful when the article has no valid URL.
-    try {
-      const url = new URL(value)
-      return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
-        ? url.href
-        : null
-    } catch {
-      return null
-    }
-  }
-}
-
-export function previewImage(item: NewsItem): string | null {
-  return (
-    safeImageUrl(item.mediaThumbnail, item.url) ??
-    (item.enclosureMime?.toLowerCase().startsWith('image/')
-      ? safeImageUrl(item.enclosureLink, item.url)
-      : null)
-  )
-}
-
 export function previewTitle(item: NewsItem): string {
   if (item.title?.trim()) return item.title
   const text = plainExcerpt(item.body, 120)

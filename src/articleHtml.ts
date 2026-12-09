@@ -36,12 +36,36 @@ const discard = new Set(
   ),
 )
 
-/** Use inert parsing and rebuild a prose-only document, not a blacklist of attributes. */
-export function sanitizeArticleHtml(html: string, base: string): string {
+/** The image response is bounded independently of the text fragment budget. */
+export function articleRasterSources(images: unknown): string[] {
+  if (!Array.isArray(images) || images.length > 3) return []
+  let budget = 512 * 1024 + 8 // Base64 padding for three independently encoded rasters.
+  const sources: string[] = []
+  for (const entry of images) {
+    const { mime, data } = entry ?? {}
+    const signature = mime === 'image/png' ? 'iVBORw0KGgo' : mime === 'image/jpeg' ? '/9j/' : ''
+    if (
+      !signature ||
+      typeof data !== 'string' ||
+      data.length > Math.min(256 * 1024, budget) ||
+      data.length % 4 !== 0 ||
+      !data.startsWith(signature) ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(data)
+    )
+      return []
+    budget -= data.length
+    sources.push(`data:${mime};base64,${data}`)
+  }
+  return sources
+}
+
+/** Rebuild allowlisted prose, plus only generated raster slots supplied on opt-in. */
+export function sanitizeArticleHtml(html: string, base: string, rasters: string[] = []): string {
   const source = document.createElement('template')
   source.innerHTML = html.slice(0, MAX_ARTICLE_HTML_LENGTH)
   const baseUrl = articleLink(base)
   const result = document.createElement('template')
+  const renderedSlots = new Set<string>()
   const omission = '<p>…</p>'
   let truncated = html.length > MAX_ARTICLE_HTML_LENGTH
   let budget = MAX_ARTICLE_HTML_LENGTH - omission.length
@@ -73,6 +97,20 @@ export function sanitizeArticleHtml(html: string, base: string): string {
     } else if (node instanceof HTMLElement && !discard.has(node.localName)) {
       if (node.localName === 'img') {
         const alt = node.getAttribute('alt')
+        const slot = node.getAttribute('data-dripfeed-image') ?? ''
+        const src = /^[0-2]$/.test(slot) ? rasters[Number(slot)] : undefined
+        if (src && !renderedSlots.has(slot)) {
+          const image = result.content.ownerDocument.createElement('img')
+          image.alt = (alt ?? '').slice(0, MAX_ARTICLE_URL_LENGTH)
+          const cost = image.outerHTML.length + 7 // src="", excluding independently capped bytes
+          if (cost <= budget) {
+            budget -= cost
+            renderedSlots.add(slot)
+            image.src = src
+            parent.appendChild(image)
+            continue
+          }
+        }
         if (alt) appendText(alt, parent)
       } else if (tags.has(node.localName)) {
         const clean = document.createElement(node.localName)

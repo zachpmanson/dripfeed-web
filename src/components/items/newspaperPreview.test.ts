@@ -1,13 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 import type { NewsItem } from '../../api/types'
-import {
-  plainExcerpt,
-  previewExcerpt,
-  previewImage,
-  previewTitle,
-  safeImageUrl,
-} from './newspaperPreview'
+import { plainExcerpt, previewExcerpt, previewTitle } from './newspaperPreview'
 
 describe('inert newspaper previews', () => {
   it('removes executable, hidden and boilerplate content and keeps block spacing/entities', () => {
@@ -43,42 +37,5 @@ describe('inert newspaper previews', () => {
   })
   it('prefers a usable intro without using full body text', () => {
     expect(previewExcerpt({ intro: '<p>Intro</p>', body: 'Body' } as NewsItem)).toBe('Intro')
-  })
-})
-
-describe('metadata-only image URLs', () => {
-  it.each([
-    'javascript:alert(1)',
-    'data:image/png,x',
-    'file:///tmp/a',
-    'blob:https://example.org/id',
-    'https://user:pass@example.org/a',
-  ])('rejects %s', (url) => {
-    expect(safeImageUrl(url, 'https://example.org/story')).toBeNull()
-  })
-  it('resolves HTTP(S) relative and protocol-relative URLs and rejects unsafe bases', () => {
-    expect(safeImageUrl('../image.png', 'https://example.org/posts/story')).toBe(
-      'https://example.org/image.png',
-    )
-    expect(safeImageUrl('//images.example.org/a', 'https://example.org/story')).toBe(
-      'https://images.example.org/a',
-    )
-    expect(safeImageUrl('relative.png', 'javascript:bad')).toBeNull()
-    expect(safeImageUrl('https://example.org/a', '')).toBe('https://example.org/a')
-    expect(safeImageUrl(' ', 'https://example.org')).toBeNull()
-  })
-  it('prefers thumbnails then image enclosures; never scrapes body images', () => {
-    const item = {
-      url: 'https://example.org/story',
-      mediaThumbnail: '/thumb',
-      enclosureLink: '/full',
-      enclosureMime: 'image/jpeg',
-      body: '<img src="/body">',
-    } as NewsItem
-    expect(previewImage(item)).toBe('https://example.org/thumb')
-    expect(previewImage({ ...item, mediaThumbnail: 'javascript:bad' })).toBe(
-      'https://example.org/full',
-    )
-    expect(previewImage({ ...item, mediaThumbnail: null, enclosureMime: 'audio/mp3' })).toBeNull()
   })
 })

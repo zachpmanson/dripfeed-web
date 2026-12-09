@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useFulltext, type LoadFulltext } from './useFulltext'
+import { useArticleImages, type LoadImages } from './useArticleImages'
+import { articleLink } from '../../articleHtml'
 import { ApiError, apiErrorMessage } from '../../api/client'
 import { Spinner } from '../ui/Spinner'
 import { dimRepeatedChunks } from '../../boilerplate'
@@ -15,6 +17,7 @@ interface Props {
   articleId?: number | null
   loadArticle?: (id: number) => Promise<void>
   loadFulltext?: LoadFulltext
+  loadImages?: LoadImages
   autoExtract?: boolean
   onUnavailableReturn?: () => void
   feedTitle: (feedId: number) => string
@@ -41,6 +44,7 @@ export function ItemView({
   articleId,
   loadArticle,
   loadFulltext,
+  loadImages,
   autoExtract = false,
   onUnavailableReturn,
 }: Props) {
@@ -68,7 +72,16 @@ export function ItemView({
 
   const fulltextId = hasContent && item?.url ? item.id : null
   const fulltext = useFulltext(fulltextId, autoExtract, loadFulltext)
+  const imageView = useArticleImages(
+    hasContent ? item.id : null,
+    fulltext.body !== null,
+    loadImages,
+  )
+  const imageBody = imageView.current?.body
   const articleBody = fulltext.body ?? item?.body ?? ''
+  const attachment = articleLink(item?.attachmentUrl ?? '')
+  const canExtract = Boolean(loadFulltext && fulltextId !== null)
+  const canLoadImages = Boolean(loadImages && hasContent)
 
   // Ref to the sandboxed article iframe so we can reach its document.
   const frameRef = useRef<HTMLIFrameElement | null>(null)
@@ -128,16 +141,16 @@ export function ItemView({
     const border = appTheme.getPropertyValue('--border').trim()
     const colorScheme = appTheme.colorScheme
     const body =
-      dimBoilerplate && fulltext.body === null
+      imageBody ??
+      (dimBoilerplate && fulltext.body === null
         ? dimRepeatedChunks(articleBody, recentBodies)
-        : articleBody
+        : articleBody)
     // Custom CSS must be resource-free AND HTML-raw-text-safe at this style sink.
-    const nativePolicy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">`
+    const nativePolicy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'${imageBody ? '; img-src data:' : ''}">`
     return `<!doctype html><html data-theme-revision="${themeRevision}"><head><meta charset="utf-8">${nativePolicy}<style>
       :root { color-scheme: ${colorScheme}; --panel: ${panel}; --text: ${text}; --accent: ${accent}; --border: ${border}; }
       body { font-family: Charter, 'Bitstream Charter', 'Sitka Text', Cambria, serif; font-weight: normal; line-height: 1.55; max-width: 46rem; margin: 0 auto; padding: 0.5rem 1rem; color: var(--text); background: var(--panel); overflow-wrap: anywhere; word-break: break-word; }
-      img, video { max-width: 100%; height: auto; }
-      .enclosure { display: block; margin: 0.9rem 0 0; max-width: 100%; }
+      img { max-width: 100%; height: auto; }
       pre { max-width: 100%; overflow-x: auto; }
       table { display: block; width: max-content; max-width: calc(100vw - 2rem); overflow-x: auto; margin-left: 50%; transform: translateX(-50%); }
       table, th, td { border: 1px solid var(--border); border-collapse: collapse; }
@@ -150,6 +163,7 @@ export function ItemView({
   }, [
     item,
     articleBody,
+    imageBody,
     articleCssMode,
     articleCss,
     dimBoilerplate,
@@ -198,23 +212,59 @@ export function ItemView({
           {item.pubDate ? new Date(item.pubDate).toLocaleString() : ''}
         </span>
       </div>
-      {loadFulltext && fulltextId !== null && (
+      {(canExtract || canLoadImages || attachment) && (
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-          <button
-            type="button"
-            className="min-h-8 rounded border border-app-border px-2 text-app-accent focus-visible:outline-app-accent disabled:opacity-60"
-            onClick={fulltext.toggle}
-            disabled={fulltext.pending}
-          >
-            {fulltext.body !== null
-              ? 'Feed excerpt'
-              : fulltext.error
-                ? 'Retry full article'
-                : 'Full article'}
-          </button>
-          <span role="status" className="text-app-muted">
-            {fulltext.pending ? 'Loading full article…' : fulltext.error}
-          </span>
+          {canExtract && (
+            <>
+              <button
+                type="button"
+                className="min-h-8 rounded border border-app-border px-2 text-app-accent focus-visible:outline-app-accent disabled:opacity-60"
+                onClick={() => {
+                  imageView.clear()
+                  fulltext.toggle()
+                }}
+                disabled={fulltext.pending}
+              >
+                {fulltext.body !== null
+                  ? 'Feed excerpt'
+                  : fulltext.error
+                    ? 'Retry full article'
+                    : 'Full article'}
+              </button>
+              {(fulltext.pending || fulltext.error) && (
+                <span role="status" className="text-app-muted">
+                  {fulltext.pending ? 'Loading full article…' : fulltext.error}
+                </span>
+              )}
+            </>
+          )}
+          {canLoadImages && (
+            <>
+              <button
+                type="button"
+                className="min-h-8 rounded border border-app-border px-2 text-app-accent focus-visible:outline-app-accent disabled:opacity-60"
+                onClick={imageBody ? imageView.clear : imageView.show}
+                disabled={imageView.current?.pending || fulltext.pending}
+              >
+                {imageBody ? 'Hide images' : 'Load images'}
+              </button>
+              {imageView.current?.status && (
+                <span role="status" className="text-app-muted">
+                  {imageView.current.status}
+                </span>
+              )}
+            </>
+          )}
+          {attachment && (
+            <a
+              href={attachment}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-app-accent underline"
+            >
+              Open audio/video attachment
+            </a>
+          )}
         </div>
       )}
       {loadArticle && !hasContent && articleId != null ? (

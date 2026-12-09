@@ -28,7 +28,6 @@ const item = {
   unread: false,
   starred: false,
   rtl: true,
-  mediaThumbnail: '/image.png',
 } as NewsItem
 
 const render = async (story = item, role: NewspaperRole = 'lead') => {
@@ -90,48 +89,17 @@ it('places story actions beside feed metadata above the headline, without footer
   expect(article.querySelectorAll('button')).toHaveLength(3)
 })
 
-it('falls back after an image error, retries changed metadata and omits brief images', async () => {
-  await render()
-  const image = container.querySelector('img')!
-  expect(image.getAttribute('alt')).toBe('')
-  expect(image.getAttribute('referrerpolicy')).toBe('no-referrer')
-  await act(async () => image.dispatchEvent(new Event('error')))
-  expect(container.querySelector('img')).toBeNull()
-  expect(container.textContent).toContain('Image unavailable')
-  await render()
-  expect(container.querySelector('img')).toBeNull()
-  await render({ ...item, mediaThumbnail: '/replacement.png' })
-  expect(container.querySelector('img')?.getAttribute('src')).toBe(
-    'https://fixture.invalid/replacement.png',
-  )
-  await render(item, 'brief')
-  expect(container.querySelector('img')).toBeNull()
-  expect(container.textContent).not.toContain('Image unavailable')
-})
-
-it.each(['feature', 'image'] as const)('uses safe metadata on %s tiles', async (role) => {
-  await render(item, role)
-  const image = container.querySelector('img')!
-  expect(image.getAttribute('src')).toBe('https://fixture.invalid/image.png')
-  if (role === 'image') {
-    expect(
-      image.compareDocumentPosition(container.querySelector('p')!) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy()
-  }
-  await render(
-    {
-      ...item,
-      mediaThumbnail: 'javascript:bad',
-      enclosureMime: 'audio/mp3',
-      body: '<img src="https://never.invalid/body"><p>Safe</p>',
-    },
-    role,
-  )
-  expect(container.querySelector('img')).toBeNull()
-  expect(container.textContent).not.toContain('Image unavailable')
-  expect(container.querySelector('p')?.textContent).toBe('Safe')
-})
+it.each(['lead', 'feature', 'image', 'brief'] as const)(
+  'keeps publisher media out of %s tiles',
+  async (role) => {
+    await render(
+      { ...item, body: '<img src="https://never.invalid/body"><p>Safe excerpt</p>' },
+      role,
+    )
+    expect(container.querySelector('img, video, audio')).toBeNull()
+    expect(container.querySelector('p')?.textContent).toBe('Safe excerpt')
+  },
+)
 
 it('renders a longer excerpt for feature and lead stories without truncating the headline', async () => {
   const story = { ...item, title: 'A complete headline', body: `<p>${'word '.repeat(150)}</p>` }

@@ -29,10 +29,16 @@ export function needsSignIn() {
   return authError !== undefined
 }
 
-export async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+export async function request<T>(
+  path: string,
+  method = 'GET',
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<T> {
   if (authError) throw authError
   const response = await fetch(`${API_PREFIX}${path}`, {
     method,
+    signal,
     credentials: 'same-origin',
     redirect: 'error',
     cache: 'no-store',

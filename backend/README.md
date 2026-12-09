@@ -25,11 +25,12 @@ curl http://127.0.0.1:8787/api/v1/bootstrap
 
 ## HTTP API
 
-Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated integers; dates are UTC Unix seconds or `null`. Writes are explicit (no toggles or GET side effects). `POST` and `PATCH` require a single JSON object (`Content-Type: application/json`, up to 8 KiB); unknown/duplicate fields are rejected. `DELETE` accepts no body. Success is `200`, `201` (create), or `204` (no content). Matched route errors use `{"error":"…"}` with `400`, `403`, `404`, `409`, `422`, `500`, or `503`. Unmatched paths and methods use plain-text `404`/`405`.
+Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated integers; dates are UTC Unix seconds or `null`. Database writes are explicit (no toggles or GET mutations). `POST` and `PATCH` require a single JSON object (`Content-Type: application/json`, up to 8 KiB); unknown/duplicate fields are rejected. `DELETE` accepts no body. Success is `200`, `201` (create), or `204` (no content). Matched route errors use `{"error":"…"}` with `400`, `403`, `404`, `409`, `422`, `500`, or `503`. Unmatched paths and methods use plain-text `404`/`405`.
 
 | Route | Contract |
 |---|---|
 | `GET /folders`, `GET /feeds` | List records in ID order. |
+| `GET /feeds/{id}/icon` | Same-origin generated PNG/JPEG for a feed-declared icon. Missing, blocked, or unsupported icons return `404`; a saturated server may return `503`. Feed metadata includes the optional `icon_revision`, not the publisher URL. |
 | `POST /folders`, `PATCH /folders/{id}` | Body `{"name":"Reading"}`. Folders are flat. |
 | `DELETE /folders/{id}` | Empty folders only; move or delete their feeds first (`409` otherwise). |
 | `POST /feeds` | `{"url":"https://…","title":"Optional override","folder_id":null}`. Only `url` is required. An optional write-only `credentials` pair is described below. No query parameters. The feed is queued, not fetched on the request. URL is immutable; duplicate normalized URLs return `409`. |
@@ -37,8 +38,9 @@ Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated int
 | `DELETE /feeds/{id}` | Deletes the subscription and all its articles. |
 | `POST /feeds/{id}/read` | Body `{"read":true}`. Marks every unread article in the feed read atomically, preserving stars and bodies. Logs one `feed_read` change if anything changed. Returns `204` for both a real batch and a no-op. |
 | `GET /articles` | `{articles, next_before}`; descending article ID (ingestion order, not publication date). Optional `feed_id`, `folder_id` (ID or `root`), `read=true\|false`, `starred=true\|false`, `before` (exclusive), `limit` (default 50, max 100). Reuse filters and pass `next_before` as `before` until `null`. Pages are not a read snapshot across requests. |
-| `GET /articles/{id}` | Article metadata (`id`, `feed_id`, `title`, `url`, `published`, `read`, `starred`) plus `content`. **All feed text, article URLs and content are untrusted.** Content may contain HTML and is only served inside JSON. Clients must sanitize before rendering HTML and decide how to handle remote resources; never inject raw content into the document. |
+| `GET /articles/{id}` | Article metadata (`id`, `feed_id`, `title`, `url`, `published`, `read`, `starred`) plus `content`, with optional `content_base` for linkless articles and `attachment_url` for a display-only audio/video link. **All feed text, article URLs and content are untrusted.** Content may contain HTML and is only served inside JSON. Clients must sanitize before rendering HTML and decide how to handle remote resources; never inject raw content into the document. |
 | `POST /articles/{id}/fulltext` | Accepts only `{}` with no query parameters. Returns cached or newly extracted `{html, base_url}` for that stored article URL. `422` means no usable prose; `503` means extraction is busy. Treat HTML as untrusted and sanitize before rendering. |
+| `POST /articles/{id}/images` | Accepts only `{"fulltext":false}` for the feed excerpt or `{"fulltext":true}` for the extracted article, no query parameters. Returns `{html,base_url,images}`; match only generated `data-dripfeed-image` indices in the untrusted HTML to the array of `{mime,data}`. Data is base64 of generated raster output. Invalid/failed images may be omitted; never render publisher `src` or `srcset`. |
 | `PATCH /articles/{id}` | Set either or both of `{"read":true,"starred":false}`; the response is article metadata. |
 | `GET /bootstrap?recent=5` | `{folders, feeds, articles, cursor, unread_counts}`. Includes `recent` article metadata records per feed (0–10, default 5, highest IDs first within each feed). The catalog, cursor and totals come from one SQLite snapshot. Fetch older metadata via history and `content` via detail. |
 | `GET /changes?after=0&limit=100` | `{changes, cursor, has_more, unread_counts}`. In increasing `seq` order strictly after `after` (max 200 changes per page). `unread_counts` is `null` until a caught-up page, then comes from the same snapshot as its cursor, even if there are no changes. |
@@ -95,6 +97,38 @@ there is no automatic refresh or polling of full articles. Extraction does not
 change feed content, article flags, or the sync cursor. Existing change-log
 rows remain unchanged; older feed records without the flag mean `false`.
 
+## Reader media
+
+Article images are opt-in per open body variant. The server uses the stored
+article ID, never a client-supplied URL, and reuses cached extraction markup for
+the full article. Up to three distinct image candidates are fetched (including
+failures), two article requests are allowed in flight, and the same article has a
+2-second minimum interval between starts. The operation has a 5-second budget;
+each image has up to 2.2 seconds and 512 KiB input. Accept only declared and
+matching PNG/JPEG; cap dimensions at 4096 and area at 4 Mi pixels before decode.
+Re-encode fresh pixels (up to a 768px edge, 192 KiB per output, 384 KiB total).
+Return partial results when possible; do not store rasters on disk or in the persistent
+browser cache. Media output neither modifies article metadata nor advances sync.
+
+Article media includes inline HTML `img src`, RSS and Atom enclosures, and Media
+RSS `content` (direct or inside `group`). Inline images use the article URL or,
+for new linkless items, the final feed URL; extracted images use the final page
+URL. The first supported enclosure is added if not already inline. Audio/video
+attachments are links only; there is no native playback. No SVG, GIF, original
+media downloads, `srcset`, website favicon discovery or publisher subdocuments
+are proxied. The v5 migration follows the v4 credential schema and keeps existing
+credentials, rows, and cached prose. Old entries are not backfilled with enclosure
+metadata, and old extracted prose has no image references.
+
+RSS channel images and Atom logo/icon declarations are recorded on successful
+polls. Icons use the same checked image transport (no cookies, auth, referrer,
+upstream headers, or unchecked redirects). Icon limits are 2.5 seconds, 128 KiB
+input, a 2048px dimension and 1 Mi pixel area, and 48px / 16 KiB output. Six
+unique icon loads may run concurrently; duplicate requests share work. An
+in-memory cache of up to 128 entries retains successful icons for an hour and
+failures for five minutes. Both article and icon requests use the existing public
+address checks and reject the app host on all hops.
+
 Before deployment, verify egress controls that prevent the service from reaching internal, platform, and operator-only destinations over either address family, including any such addresses outside private IP ranges. Monitor the DB and set a filesystem storage budget with headroom for SQLite transactions; both article history and the change log grow over time.
 
-Not included: graph, imports/migrations from legacy services, auto-discovery, manual refresh, enclosures/media proxy, content refresh for known entries, retention, or multi-user support.
+Not included: graph, imports/migrations from legacy services, auto-discovery, manual refresh, native media playback, content refresh for known entries, retention, or multi-user support.

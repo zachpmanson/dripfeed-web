@@ -1,5 +1,6 @@
 import { IconRss } from '@tabler/icons-react'
 import { useState } from 'react'
+import { API_PREFIX } from '../../api/client'
 import type { NewsFeed } from '../../api/types'
 
 interface Props {
@@ -7,17 +8,28 @@ interface Props {
   size?: number // px, default 16
 }
 
-/**
- * Feed favicon: renders the feed's faviconLink image, falling back to a
- * Tabler RSS tile when there's no favicon or
- * it fails to load.
- */
+/** Only a native, same-origin feed ID can address the generated icon route. */
 export function FeedIcon({ feed, size = 16 }: Props) {
-  const [failed, setFailed] = useState(false)
-  const href = feed.faviconLink
-  const showImg = href && !failed
+  const revision = feed.iconRevision ?? 0
+  return (
+    <FeedIconImage
+      key={`${feed.id}:${revision}`}
+      path={
+        Number.isSafeInteger(feed.id) &&
+        feed.id > 0 &&
+        Number.isSafeInteger(revision) &&
+        revision > 0
+          ? `${API_PREFIX}/feeds/${feed.id}/icon`
+          : ''
+      }
+      size={size}
+    />
+  )
+}
 
-  if (!showImg) {
+function FeedIconImage({ path, size }: { path: string; size: number }) {
+  const [failed, setFailed] = useState(false)
+  if (!path || failed) {
     return (
       <span className="feed-icon fallback" aria-hidden="true" style={{ width: size, height: size }}>
         <IconRss size={size * 0.8} aria-hidden="true" />
@@ -27,11 +39,13 @@ export function FeedIcon({ feed, size = 16 }: Props) {
   return (
     <img
       className="feed-icon"
-      src={href}
+      src={path}
       alt=""
       width={size}
       height={size}
       loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
     />
   )

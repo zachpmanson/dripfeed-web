@@ -27,12 +27,18 @@ func (e invalid) Error() string { return string(e) }
 type endpoint func(http.ResponseWriter, *http.Request) (any, error)
 
 func newAPI(db *sql.DB, origin string, feedKey cipher.AEAD) http.Handler {
-	return apiWithFulltext(db, origin, feedKey, articleFetcher(net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext, origin))
+	lookup, dial := net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext
+	return apiWithMedia(db, origin, feedKey, articleFetcher(lookup, dial, origin),
+		imageFetcher(lookup, dial, origin, articleRasterProfile), imageFetcher(lookup, dial, origin, iconRasterProfile))
 }
 
-func apiWithFulltext(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML fetcher) http.Handler {
+func apiWithMedia(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML, fetchImage, fetchIcon fetcher) http.Handler {
 	fulltext := fulltextService{db: db, fetch: fetchHTML, active: make(map[int64]bool)}
+	images := articleImageService{db: db, fetch: fetchImage, fulltext: &fulltext,
+		active: make(map[int64]bool), recent: make(map[int64]time.Time)}
+	icons := iconService{db: db, fetch: fetchIcon, cache: make(map[int64]iconEntry), pending: make(map[int64]chan struct{})}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/feeds/{id}/icon", icons.serve(origin))
 	register := func(pattern string, status int, handle endpoint) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			result, err := handle(w, r)
@@ -44,6 +50,10 @@ func apiWithFulltext(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML f
 					problem(w, http.StatusBadRequest, bad.Error())
 				case errors.As(err, &con):
 					problem(w, http.StatusConflict, con.Error())
+				case errors.Is(err, errImageBusy):
+					problem(w, http.StatusServiceUnavailable, errImageBusy.Error())
+				case errors.Is(err, errImageUnavailable):
+					problem(w, http.StatusUnprocessableEntity, errImageUnavailable.Error())
 				case errors.Is(err, errFulltextBusy):
 					problem(w, http.StatusServiceUnavailable, errFulltextBusy.Error())
 				case errors.Is(err, errFulltextUnavailable):
@@ -185,6 +195,20 @@ func apiWithFulltext(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML f
 			return nil, err
 		}
 		return fulltext.get(r.Context(), id)
+	})
+	register("POST /api/v1/articles/{id}/images", 200, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		id, err := optionalPathID(r)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := queryParams(r); err != nil {
+			return nil, err
+		}
+		var extracted bool
+		if _, err := readObject(w, r, map[string]any{"fulltext": &extracted}); err != nil {
+			return nil, err
+		}
+		return images.get(r.Context(), id, extracted)
 	})
 	register("PATCH /api/v1/articles/{id}", 200, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		id, err := optionalPathID(r)

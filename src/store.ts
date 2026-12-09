@@ -1,13 +1,14 @@
 import { ApiError, needsSignIn } from './api/client'
 import {
   fetchArticle,
+  fetchArticleImages,
   fetchBootstrap,
   fetchChanges,
   fetchHistory,
   fetchFulltext,
   type HistoryScope,
 } from './api/native'
-import { sanitizeArticleHtml } from './articleHtml'
+import { articleLink, articleRasterSources, sanitizeArticleHtml } from './articleHtml'
 import {
   dbApplyChanges,
   dbApplyDetail,
@@ -121,8 +122,8 @@ export function loadArticle(epoch: string, id: number) {
       }
       const record = await fetchArticle(id)
       if (record.id !== id) throw new Error('Unexpected article returned by the server.')
-      const body = sanitizeArticleHtml(record.content, record.url)
-      if (await dbApplyDetail(checkpoint, record, body)) {
+      const body = sanitizeArticleHtml(record.content, record.url || record.content_base || '')
+      if (await dbApplyDetail(checkpoint, record, body, articleLink(record.attachment_url ?? ''))) {
         publish()
         return
       }
@@ -156,6 +157,26 @@ export async function loadFulltext(epoch: string, id: number, automatic: boolean
     if (!(await stillOwned())) return null
     throw e
   }
+}
+
+// Render-only result, never cached with article details or fed to the list.
+export async function loadArticleImages(
+  epoch: string,
+  id: number,
+  extracted: boolean,
+  signal: AbortSignal,
+) {
+  const stillOwned = async () => {
+    if (signal.aborted || needsSignIn()) return false
+    if (await dbCanLoadFulltext(epoch, id, false)) return !signal.aborted && !needsSignIn()
+    publish()
+    return false
+  }
+  if (!(await stillOwned())) return null
+  const { html, base_url, images } = await fetchArticleImages(id, extracted, signal)
+  if (!(await stillOwned())) return null
+  const rasters = articleRasterSources(images)
+  return rasters.length ? sanitizeArticleHtml(html, base_url, rasters) : ''
 }
 
 export type RunMutation = (write: () => Promise<unknown>) => Promise<void>

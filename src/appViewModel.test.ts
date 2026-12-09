@@ -6,7 +6,6 @@ const feed: NewsFeed = {
   id: 1,
   url: 'https://example.com/rss',
   title: 'Example',
-  faviconLink: null,
 
   folderId: 7,
   unreadCount: 0,
@@ -24,9 +23,6 @@ function item(id: number, unread = true): NewsItem {
     pubDate: id * 1000,
 
     body: `body-${id}`,
-    enclosureMime: null,
-    enclosureLink: null,
-    mediaThumbnail: null,
 
     feedId: 1,
     unread,

@@ -477,7 +477,7 @@ INSERT INTO changes(kind,entity_id,op,record) VALUES ('feed',1,'upsert','` + leg
 	}
 	db := dbForTest(t, path)
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 4 {
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 5 {
 		t.Fatalf("version %d: %v", version, err)
 	}
 	s := apiForTest(t, db)
@@ -498,5 +498,60 @@ INSERT INTO changes(kind,entity_id,op,record) VALUES ('feed',1,'upsert','` + leg
 		!strings.Contains(string(page.Changes[1].Record), `"full_text_enabled":true`) ||
 		!strings.Contains(string(page.Changes[3].Record), `"full_text_enabled":false`) {
 		t.Fatalf("change rows: %+v", page)
+	}
+}
+
+func TestMediaMigrationFromPublishedV4PreservesData(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v4.sqlite")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	_, key := testKey(t)
+	credentials := feedCredentials{testFeedUser, testFeedPass}
+	_, err = old.Exec(schema+unreadTotalsMigration+fulltextMigration+feedAuthMigration+`
+INSERT INTO feeds(id,url,full_text_enabled) VALUES (1,'https://news.example.org/rss',1);
+INSERT INTO feed_credentials(feed_id,sealed) VALUES (1,?);
+INSERT INTO articles(id,feed_id,item_key,title,url,content,is_read,starred) VALUES
+ (1,1,'first','Existing','https://news.example.org/story','<img src="old.png">',1,1),
+ (2,1,'second','Unread','','',0,0);
+INSERT INTO article_fulltext(article_id,html,base_url)
+VALUES(1,'<p>Existing alternate prose.</p>','https://news.example.org/story');
+INSERT INTO changes(seq,kind,entity_id,op) VALUES (12,'feed',2,'delete');`, credentials.seal(key, 1, rssURL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version int
+	if err := old.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 4 {
+		t.Fatalf("expected v4 fixture, got %d: %v", version, err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := dbForTest(t, path)
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 5 {
+		t.Fatalf("expected v5 upgrade, got %d: %v", version, err)
+	}
+	var sealed []byte
+	if err := db.QueryRow(`SELECT sealed FROM feed_credentials WHERE feed_id=1`).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := openFeedCredentials(key, 1, rssURL, sealed); err != nil || got != credentials {
+		t.Fatal("upgrade did not preserve existing credentials")
+	}
+	s := apiForTest(t, db)
+	boot := call[snapshot](t, s, "GET", "/bootstrap", "", 200)
+	if len(boot.Feeds) != 1 || !boot.Feeds[0].FullTextEnabled || boot.Feeds[0].IconRevision != 0 ||
+		boot.Cursor != 12 || len(boot.UnreadCounts) != 1 || boot.UnreadCounts[1] != 1 {
+		t.Fatalf("upgrade changed snapshot: %+v", boot)
+	}
+	got := call[articleDetail](t, s, "GET", "/articles/1", "", 200)
+	if !got.Starred || !got.Read || !strings.Contains(got.Content, "old.png") || got.Attachment != "" {
+		t.Fatalf("upgrade changed detail: %+v", got)
+	}
+	full := call[fulltext](t, s, "POST", "/articles/1/fulltext", `{}`, 200)
+	if full.HTML != "<p>Existing alternate prose.</p>" {
+		t.Fatalf("upgrade changed cached fulltext: %+v", full)
 	}
 }

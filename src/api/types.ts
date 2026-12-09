@@ -7,15 +7,13 @@ export interface NewsItem {
   pubDate: number | null
   body: string
   contentLoaded?: boolean
+  attachmentUrl?: string
   unread: boolean
   starred: boolean
   // Optional presentation data for local fixtures. The native API does not supply it.
   author?: string | null
   rtl?: boolean
   intro?: string | null
-  enclosureMime?: string | null
-  enclosureLink?: string | null
-  mediaThumbnail?: string | null
 }
 
 export interface NewsFeed {
@@ -26,7 +24,7 @@ export interface NewsFeed {
   pollError?: string
   fullTextEnabled?: boolean
   unreadCount: number // server total at the last caught-up sync
-  faviconLink?: string | null
+  iconRevision?: number
   link?: string | null
 }
 

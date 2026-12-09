@@ -19,7 +19,7 @@ interface NativeDB extends DBSchema {
   history: { key: string; value: number | null }
   details: {
     key: number
-    value: { id: number; body: string; saved: number }
+    value: { id: number; body: string; saved: number; attachmentUrl?: string }
     indexes: { 'by-saved': number }
   }
 }
@@ -108,6 +108,7 @@ const readerFeed = (record: FeedRecord, unreadCount: number): NewsFeed => ({
   unreadCount,
   pollError: record.poll_error,
   fullTextEnabled: record.full_text_enabled === true,
+  iconRevision: record.icon_revision,
 })
 
 export async function dbCheckpoint() {
@@ -281,7 +282,12 @@ export async function dbApplyHistory(
   })
 }
 
-export async function dbApplyDetail(expected: Checkpoint, record: ArticleRecord, body: string) {
+export async function dbApplyDetail(
+  expected: Checkpoint,
+  record: ArticleRecord,
+  body: string,
+  attachmentUrl?: string,
+) {
   return writeCache(async (tx) => {
     if (
       !matches(await tx.objectStore('sync').get(checkpointKey), expected) ||
@@ -292,7 +298,7 @@ export async function dbApplyDetail(expected: Checkpoint, record: ArticleRecord,
     const items = tx.objectStore('items')
     if ((await items.getKey(record.id)) === undefined) await items.put(readerItem(record))
     const details = tx.objectStore('details')
-    await details.put({ id: record.id, body, saved: Date.now() })
+    await details.put({ id: record.id, body, attachmentUrl, saved: Date.now() })
     const oldestFirst = await details.index('by-saved').getAllKeys()
     const excess = Math.max(0, oldestFirst.length - DETAIL_CACHE_LIMIT)
     for (const id of oldestFirst.filter((id) => id !== record.id).slice(0, excess)) {
@@ -332,11 +338,12 @@ export async function dbGetReaderSnapshot(): Promise<ReaderSnapshot> {
     tx.objectStore('details').getAll(undefined, DETAIL_CACHE_LIMIT),
   ])
   await tx.done
-  const bodies = new Map(details.map(({ id, body }) => [id, body]))
+  const bodies = new Map(details.map((detail) => [detail.id, detail]))
   for (const item of items) {
-    const body = bodies.get(item.id)
-    if (body !== undefined) {
-      item.body = body
+    const detail = bodies.get(item.id)
+    if (detail) {
+      item.body = detail.body
+      item.attachmentUrl = detail.attachmentUrl
       item.contentLoaded = true
     }
   }

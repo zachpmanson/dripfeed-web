@@ -12,9 +12,6 @@ const item: NewsItem = {
   pubDate: null,
 
   body: '',
-  enclosureMime: null,
-  enclosureLink: null,
-  mediaThumbnail: null,
 
   feedId: 1,
   unread: true,

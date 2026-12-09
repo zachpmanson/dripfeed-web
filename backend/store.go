@@ -37,6 +37,7 @@ type feed struct {
 	LastSuccess     *int64 `json:"last_success"`
 	PollError       string `json:"poll_error"`
 	FullTextEnabled bool   `json:"full_text_enabled"`
+	IconRevision    int64  `json:"icon_revision,omitempty"`
 }
 
 type article struct {
@@ -51,7 +52,9 @@ type article struct {
 
 type articleDetail struct {
 	article
-	Content string `json:"content"`
+	Content     string `json:"content"`
+	ContentBase string `json:"content_base,omitempty"`
+	Attachment  string `json:"attachment_url,omitempty"`
 }
 
 type change struct {
@@ -159,6 +162,15 @@ CREATE TABLE feed_credentials (
 PRAGMA user_version = 4;
 `
 
+const mediaMigration = `
+ALTER TABLE feeds ADD COLUMN icon_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE feeds ADD COLUMN icon_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE articles ADD COLUMN content_base TEXT NOT NULL DEFAULT '';
+ALTER TABLE articles ADD COLUMN image_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE articles ADD COLUMN attachment_url TEXT NOT NULL DEFAULT '';
+PRAGMA user_version = 5;
+`
+
 func openDB(path string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -200,9 +212,14 @@ func openDB(path string) (*sql.DB, error) {
 			}
 			fallthrough
 		case 3:
-			_, err := tx.Exec(feedAuthMigration)
-			return err
+			if _, err := tx.Exec(feedAuthMigration); err != nil {
+				return err
+			}
+			fallthrough
 		case 4:
+			_, err := tx.Exec(mediaMigration)
+			return err
+		case 5:
 			return nil
 		default:
 			return fmt.Errorf("unsupported database version %d", version)
@@ -290,10 +307,10 @@ func scanFolder(row scanner) (f folder, err error) {
 	return
 }
 
-const feedCols = `id,folder_id,url,title,source_title,last_checked,last_success,poll_error,full_text_enabled`
+const feedCols = `id,folder_id,url,title,source_title,last_checked,last_success,poll_error,full_text_enabled,CASE WHEN icon_url='' THEN 0 ELSE icon_revision END`
 
 func scanFeed(row scanner) (f feed, err error) {
-	err = found(row.Scan(&f.ID, &f.FolderID, &f.URL, &f.Title, &f.SourceTitle, &f.LastChecked, &f.LastSuccess, &f.PollError, &f.FullTextEnabled))
+	err = found(row.Scan(&f.ID, &f.FolderID, &f.URL, &f.Title, &f.SourceTitle, &f.LastChecked, &f.LastSuccess, &f.PollError, &f.FullTextEnabled, &f.IconRevision))
 	return
 }
 
@@ -309,8 +326,8 @@ func scanArticle(row scanner) (a article, err error) {
 }
 
 func getArticle(ctx context.Context, db queries, id int64) (a articleDetail, err error) {
-	err = found(db.QueryRowContext(ctx, `SELECT `+articleCols+`,a.content FROM articles a WHERE a.id=?`, id).
-		Scan(&a.ID, &a.FeedID, &a.Title, &a.URL, &a.Published, &a.Read, &a.Starred, &a.Content))
+	err = found(db.QueryRowContext(ctx, `SELECT `+articleCols+`,a.content,a.content_base,a.attachment_url FROM articles a WHERE a.id=?`, id).
+		Scan(&a.ID, &a.FeedID, &a.Title, &a.URL, &a.Published, &a.Read, &a.Starred, &a.Content, &a.ContentBase, &a.Attachment))
 	return
 }
 

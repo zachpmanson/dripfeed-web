@@ -21,8 +21,12 @@ export function saveDimBoilerplate(enabled: boolean): void {
  * Matching normalized text rather than markup lets equivalent RSS HTML match.
  */
 export function dimRepeatedChunks(body: string, recentBodies: string[]): string {
-  const parser = new DOMParser()
-  const documents = recentBodies.map((html) => parser.parseFromString(html, 'text/html'))
+  const parse = (html: string) => {
+    const template = document.createElement('template')
+    template.innerHTML = html
+    return template
+  }
+  const documents = recentBodies.map((html) => parse(html).content)
   const chunksByDocument = documents.map((doc) => {
     const chunks = new Set<string>()
     for (const element of doc.querySelectorAll(
@@ -41,15 +45,15 @@ export function dimRepeatedChunks(body: string, recentBodies: string[]): string 
   const repeated = new Set([...counts].filter(([, count]) => count >= 2).map(([chunk]) => chunk))
   if (repeated.size === 0) return body
 
-  const current = parser.parseFromString(body, 'text/html')
-  for (const element of current.querySelectorAll(
+  const current = parse(body)
+  for (const element of current.content.querySelectorAll(
     'p, li, blockquote, footer, aside, h1, h2, h3, h4, h5, h6',
   )) {
     if (repeated.has(normalizeChunk(element.textContent ?? ''))) {
       element.classList.add('dim-boilerplate')
     }
   }
-  return current.body.innerHTML
+  return current.innerHTML
 }
 
 function normalizeChunk(text: string): string {

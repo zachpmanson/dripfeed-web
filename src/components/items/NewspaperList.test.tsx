@@ -763,14 +763,14 @@ it('forwards feed metadata and honors the favicon preference', async () => {
   const feed = {
     id: 1,
     title: 'Fixture',
-    faviconLink: 'https://fixture.invalid/favicon.png',
+    iconRevision: 1,
   } as NewsFeed
   await render({
     items: [{ ...item(1), pubDate: 1000 }],
     feedById: (id) => (id === feed.id ? feed : undefined),
   })
   const image = host.querySelector<HTMLImageElement>('.feed-icon')!
-  expect(image.getAttribute('src')).toBe(feed.faviconLink)
+  expect(image.getAttribute('src')).toBe(`/api/v1/feeds/${feed.id}/icon`)
   const source = image.parentElement!
   expect(source.textContent).toBe('Fixture')
   expect(source.nextElementSibling?.tagName).toBe('TIME')

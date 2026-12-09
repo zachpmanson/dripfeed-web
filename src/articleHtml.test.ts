@@ -2,6 +2,7 @@
 import { expect, it } from 'vitest'
 import {
   articleLink,
+  articleRasterSources,
   MAX_ARTICLE_HTML_LENGTH,
   MAX_ARTICLE_URL_LENGTH,
   sanitizeArticleHtml,
@@ -53,4 +54,28 @@ it('checks raw and resolved URL lengths and keeps labels of omitted links', () =
     ['Valid link', 'https://fixture.invalid/articles/next'],
     ['Valid footnote', '#note'],
   ])
+})
+
+it('renders only typed raster slots once, not publisher sources or input data URLs', () => {
+  const data =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII='
+  const rasters = articleRasterSources([{ mime: 'image/png', data }])
+  const input = `<img src="https://fixture.invalid/remote" alt="No slot">
+    <img src="data:image/png;base64,${data}" data-dripfeed-image="0" alt="Generated">
+    <img srcset="https://fixture.invalid/large" data-dripfeed-image="0" alt="Duplicate">
+    <img data-dripfeed-image="1" alt="Missing"><svg><image href="https://fixture.invalid/svg"></svg>`
+  const inert = document.createElement('template')
+  inert.innerHTML = sanitizeArticleHtml(input, base, rasters)
+  expect([...inert.content.querySelectorAll('img')].map((image) => [image.src, image.alt])).toEqual(
+    [[`data:image/png;base64,${data}`, 'Generated']],
+  )
+  for (const text of ['No slot', 'Duplicate', 'Missing'])
+    expect(inert.content.textContent).toContain(text)
+  expect(inert.content.querySelector('svg, [srcset], [data-dripfeed-image]')).toBeNull()
+  expect(sanitizeArticleHtml(input, base)).not.toContain('<img')
+  expect(articleRasterSources([{ mime: 'image/svg+xml', data }])).toEqual([])
+  expect(articleRasterSources([{ mime: 'image/jpeg', data }])).toEqual([])
+  expect(articleRasterSources([{ mime: 'image/png', data: `${data}"` }])).toEqual([])
+  const cap = 'iVBORw0KGgo'.padEnd(256 * 1024, 'A')
+  expect(articleRasterSources(Array(3).fill({ mime: 'image/png', data: cap }))).toEqual([])
 })

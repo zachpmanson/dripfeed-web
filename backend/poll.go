@@ -11,12 +11,15 @@ import (
 	"errors"
 	"io"
 	"log"
+	"mime"
 	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/extensions"
+	"github.com/mmcdole/gofeed/rss"
 	"golang.org/x/net/html/charset"
 )
 
@@ -117,6 +120,18 @@ func (p poller) pollPrivate(ctx context.Context, f pendingFeed, sealed []byte) (
 	return response, nil
 }
 
+// Use only the RSS channel's declared image, not a logo inferred from
+// description markup, podcast art, or a channel-level attachment.
+type channelImageTranslator struct{ gofeed.DefaultRSSTranslator }
+
+func (t *channelImageTranslator) Translate(raw any) (*gofeed.Feed, error) {
+	feed, err := t.DefaultRSSTranslator.Translate(raw)
+	if err == nil && raw.(*rss.Feed).Image == nil {
+		feed.Image = nil
+	}
+	return feed, err
+}
+
 func parseFeed(body []byte) (*gofeed.Feed, error) {
 	// The feed parser supports recursive extension elements. Bound XML nesting
 	// before passing untrusted XML to it, and disallow directives (e.g. DTDs).
@@ -182,7 +197,9 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 			}
 		}
 	}
-	parsed, err := gofeed.NewParser().Parse(bytes.NewReader(body))
+	parser := gofeed.NewParser()
+	parser.RSSTranslator = &channelImageTranslator{gofeed.DefaultRSSTranslator{DisableContentImageScan: true}}
+	parsed, err := parser.Parse(bytes.NewReader(body))
 	if err != nil || parsed == nil || (parsed.FeedType != "rss" && parsed.FeedType != "atom") {
 		return nil, errors.New("could not parse RSS or Atom feed")
 	}
@@ -209,10 +226,15 @@ WHERE id=? RETURNING `+feedCols, checked, clip(fetchErr.Error(), 200), fails, ch
 			}
 			return f.log(ctx, tx)
 		}
-		var sourceTitle *string
+		var sourceTitle, iconURL *string
 		if parsed != nil {
 			title := clip(parsed.Title, 200)
 			sourceTitle = &title
+			icon := ""
+			if parsed.Image != nil {
+				icon = rasterURL(parsed.Image.URL, response.URL)
+			}
+			iconURL = &icon
 			// Standard feeds normally list newest first; insert in reverse order
 			// so those entries also land first in ID-ordered history.
 			for i := min(len(parsed.Items), maxItems) - 1; i >= 0; i-- {
@@ -222,8 +244,10 @@ WHERE id=? RETURNING `+feedCols, checked, clip(fetchErr.Error(), 200), fails, ch
 			}
 		}
 		f, err := scanFeed(tx.QueryRowContext(ctx, `UPDATE feeds SET last_checked=?,last_success=?,poll_error='',failures=0,
-next_poll=?,etag=?,last_modified=?,source_title=coalesce(?,source_title) WHERE id=? RETURNING `+feedCols,
-			checked, checked, checked+int64(pollInterval.Seconds()), response.Validators.ETag, response.Validators.LastModified, sourceTitle, id))
+next_poll=?,etag=?,last_modified=?,source_title=coalesce(?,source_title),
+icon_revision=icon_revision+CASE WHEN coalesce(?,icon_url)<>icon_url THEN 1 ELSE 0 END,
+icon_url=coalesce(?,icon_url) WHERE id=? RETURNING `+feedCols,
+			checked, checked, checked+int64(pollInterval.Seconds()), response.Validators.ETag, response.Validators.LastModified, sourceTitle, iconURL, iconURL, id))
 		if err != nil {
 			return err
 		}
@@ -255,10 +279,17 @@ func insertItem(ctx context.Context, tx *sql.Tx, feedID int64, item *gofeed.Item
 	}
 	hash := sha256.Sum256([]byte(key))
 	itemKey := hex.EncodeToString(hash[:])
-	a, err := scanArticle(tx.QueryRowContext(ctx, `INSERT INTO articles(feed_id,item_key,title,url,published,content)
-SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM articles WHERE feed_id=? AND item_key=?)
+	imageURL, attachment := itemMedia(item, base)
+	contentBase := ""
+	if link == "" && base != nil {
+		u := *base
+		u.RawQuery, u.ForceQuery = "", false
+		contentBase = articleURL(u.String(), nil)
+	}
+	a, err := scanArticle(tx.QueryRowContext(ctx, `INSERT INTO articles(feed_id,item_key,title,url,published,content,content_base,image_url,attachment_url)
+SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM articles WHERE feed_id=? AND item_key=?)
 RETURNING id,feed_id,title,url,published,is_read,starred`, feedID, itemKey, clip(item.Title, 512), link, published,
-		clip(content, 64<<10), feedID, itemKey))
+		clip(content, 64<<10), contentBase, imageURL, attachment, feedID, itemKey))
 	if errors.Is(err, errNotFound) {
 		return nil // No update to (or change log for) an existing item.
 	}
@@ -266,6 +297,37 @@ RETURNING id,feed_id,title,url,published,is_read,starred`, feedID, itemKey, clip
 		return err
 	}
 	return a.log(ctx, tx)
+}
+
+// Only look at enclosure fields, not the parser's inferred Item.Image.
+func itemMedia(item *gofeed.Item, base *url.URL) (imageURL, attachment string) {
+	consider := func(raw, declared, medium string) {
+		kind, _, _ := mime.ParseMediaType(declared)
+		if declared == "" && medium != "" {
+			kind = medium + "/"
+		}
+		switch {
+		case imageURL == "" && (kind == "image/jpeg" || kind == "image/png" || kind == "image/"):
+			imageURL = rasterURL(raw, base)
+		case attachment == "" && (strings.HasPrefix(kind, "audio/") || strings.HasPrefix(kind, "video/")):
+			attachment = articleURL(raw, base)
+		}
+	}
+	for _, enclosure := range item.Enclosures {
+		consider(enclosure.URL, enclosure.Type, "")
+	}
+	// gofeed maps the Media RSS namespace to "media" regardless of prefix.
+	media := item.Extensions["media"]
+	considerMedia := func(entries []ext.Extension) {
+		for _, content := range entries {
+			consider(content.Attrs["url"], content.Attrs["type"], content.Attrs["medium"])
+		}
+	}
+	considerMedia(media["content"])
+	for _, group := range media["group"] {
+		considerMedia(group.Children["content"])
+	}
+	return
 }
 
 func articleURL(raw string, base *url.URL) string {

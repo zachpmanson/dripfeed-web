@@ -1,9 +1,9 @@
 import { IconStar, IconStarFilled, IconCircle, IconCircleFilled } from '@tabler/icons-react'
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo } from 'react'
 import type { NewsItem, NewsFeed } from '../../api/types'
 import { FeedIcon } from '../feed/FeedIcon'
 import { IconButton } from '../ui/IconButton'
-import { previewExcerpt, previewImage, previewTitle } from './newspaperPreview'
+import { previewExcerpt, previewTitle } from './newspaperPreview'
 import { newspaperExcerptLimit, type NewspaperRole } from './newspaperPresentation'
 
 export default memo(function NewspaperStory({
@@ -33,33 +33,7 @@ export default memo(function NewspaperStory({
 }) {
   const feed = showFavicons ? feedById?.(item.feedId) : undefined
   const excerpt = useMemo(() => previewExcerpt(item, newspaperExcerptLimit(role)), [item, role])
-  const image = useMemo(
-    () => (role === 'lead' || role === 'feature' || role === 'image' ? previewImage(item) : null),
-    [item, role],
-  )
-  const [failedImage, setFailedImage] = useState<string | null>(null)
   const title = useMemo(() => previewTitle(item), [item])
-  const imagePreview = image && (
-    <div
-      className={`my-5 overflow-hidden bg-app-bg ${role === 'image' ? 'aspect-[1.5]' : 'aspect-[2.28]'} ${role === 'lead' ? 'max-h-80' : ''}`}
-    >
-      {failedImage !== image ? (
-        <img
-          className="h-full w-full object-cover"
-          src={image}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          onError={() => setFailedImage(image)}
-        />
-      ) : (
-        <span className="flex h-full items-center justify-center text-xs text-app-muted">
-          Image unavailable
-        </span>
-      )}
-    </div>
-  )
   return (
     <li
       aria-posinset={index === undefined ? undefined : index + 1}
@@ -127,7 +101,6 @@ export default memo(function NewspaperStory({
             {title}
           </button>
         </h2>
-        {role === 'image' && imagePreview}
         {excerpt && (
           <p
             className={`newspaper-excerpt m-0 ${item.unread ? 'text-app-text' : 'text-app-muted'}`}
@@ -135,7 +108,6 @@ export default memo(function NewspaperStory({
             {excerpt}
           </p>
         )}
-        {role !== 'image' && imagePreview}
       </article>
     </li>
   )

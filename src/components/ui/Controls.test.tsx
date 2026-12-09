@@ -258,10 +258,10 @@ it('header uses decorative Tabler chrome and retains refresh state and actions',
 })
 
 it('feed icons preserve external branding and dimensions, falling back to decorative Tabler RSS', async () => {
-  const feed = { title: 'Example', faviconLink: 'https://fixture.invalid/brand.png' } as NewsFeed
+  const feed = { id: 1, title: 'Example', iconRevision: 1 } as NewsFeed
   await act(async () => root.render(<FeedIcon feed={feed} size={14} />))
   const image = container.querySelector('img')!
-  expect(image.getAttribute('src')).toBe(feed.faviconLink)
+  expect(image.getAttribute('src')).toBe('/api/v1/feeds/1/icon')
   expect(image.getAttribute('alt')).toBe('')
   expect(image.getAttribute('width')).toBe('14')
   expect(image.getAttribute('height')).toBe('14')
@@ -273,7 +273,7 @@ it('feed icons preserve external branding and dimensions, falling back to decora
   expect(container.querySelector('svg.tabler-icon-rss')?.getAttribute('aria-hidden')).toBe('true')
   expect(container.textContent).toBe('')
   await act(async () =>
-    root.render(<FeedIcon key="missing" feed={{ ...feed, faviconLink: null }} />),
+    root.render(<FeedIcon key="missing" feed={{ ...feed, iconRevision: undefined }} />),
   )
   expect(container.querySelector('svg.tabler-icon-rss')).not.toBeNull()
   expect(container.querySelector<HTMLElement>('.feed-icon')?.style.width).toBe('16px')

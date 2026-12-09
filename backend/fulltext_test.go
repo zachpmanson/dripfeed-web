@@ -50,7 +50,7 @@ func TestExtractProseFixtures(t *testing.T) {
 					t.Errorf("missing %q in %s", text, got.HTML)
 				}
 			}
-			for _, text := range []string{"Navigation only", "Script content", "<iframe", "<img", "ignored.example.org", "canonical.example.org", "canary"} {
+			for _, text := range []string{"Navigation only", "Script content", "<iframe", `src="https://ignored.example.org/frame"`, "canonical.example.org", "canary"} {
 				if strings.Contains(got.HTML, text) {
 					t.Errorf("retained %q in %s", text, got.HTML)
 				}
@@ -166,7 +166,7 @@ func TestFulltextAPISeparatePersistenceAndEligibility(t *testing.T) {
 	seedFulltext(t, db, 2)
 	var fetches atomic.Int32
 	serve := func(db *sql.DB) *httptest.Server {
-		s := httptest.NewServer(apiWithFulltext(db, testOrigin, nil, func(_ context.Context, raw string, _ validators) (fetched, error) {
+		s := httptest.NewServer(apiWithMedia(db, testOrigin, nil, func(_ context.Context, raw string, _ validators) (fetched, error) {
 			fetches.Add(1)
 			if raw == "http://publisher.example.org/2" {
 				return fetched{}, fmt.Errorf("upstream 401: secret query")
@@ -175,7 +175,7 @@ func TestFulltextAPISeparatePersistenceAndEligibility(t *testing.T) {
 				t.Errorf("unexpected stored URL %s", raw)
 			}
 			return fixturePage(), nil
-		}))
+		}, nil, nil))
 		t.Cleanup(s.Close)
 		return s
 	}

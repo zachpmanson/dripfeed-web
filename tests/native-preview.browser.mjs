@@ -16,6 +16,8 @@ const { chromium } = await import(
     ? pathToFileURL(resolve(process.env.PLAYWRIGHT_MODULE, 'index.mjs')).href
     : 'playwright'
 )
+const png =
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=='
 const work = await mkdtemp(join(tmpdir(), 'dripfeed-native-'))
 let go, vite, browser
 try {
@@ -61,9 +63,9 @@ try {
   const db = new DatabaseSync(dbPath)
   try {
     db.exec(`INSERT INTO folders(name) VALUES ('Synthetic folder');
-      INSERT INTO feeds(folder_id,url,source_title,next_poll) VALUES
-      (1,'https://feed.invalid/rss','Synthetic feed',4102444800),
-      (1,'https://feed.invalid/bulk','Bulk fixture feed',4102444800);
+      INSERT INTO feeds(folder_id,url,source_title,next_poll,icon_url,icon_revision) VALUES
+      (1,'https://feed.invalid/rss','Synthetic feed',4102444800,'https://feed.invalid/brand.png',1),
+      (1,'https://feed.invalid/bulk','Bulk fixture feed',4102444800,'',0);
       CREATE TRIGGER smoke_park_new_subscriptions AFTER INSERT ON feeds BEGIN
         UPDATE feeds SET next_poll=4102444800 WHERE id=NEW.id;
       END;`)
@@ -102,7 +104,9 @@ try {
         <script>document.body.dataset.unsafe = 'yes'</script></article>`,
       'https://publisher.invalid/articles/65',
     )
-    db.exec('COMMIT')
+    db.exec(
+      `UPDATE articles SET attachment_url='https://feed.invalid/episode.mp3' WHERE id=65; COMMIT;`,
+    )
   } finally {
     db.close()
   }
@@ -135,6 +139,11 @@ try {
   await vite.listen()
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true })
   const ctx = await browser.newContext({ serviceWorkers: 'block' })
+  await ctx.addInitScript(() => {
+    if (localStorage.getItem('dripfeed.showFavicons') === null) {
+      localStorage.setItem('dripfeed.showFavicons', '0')
+    }
+  })
   const calls = []
   const blocked = []
   let holdReplay, holdFeedPost
@@ -170,6 +179,64 @@ try {
   assert.deepEqual(calls, ['GET /api/v1/bootstrap?recent=10', 'GET /api/v1/articles/65'])
   await reader.frameLocator('iframe').getByText('Image caption').waitFor()
   assert.equal(await reader.frameLocator('iframe').locator('img').count(), 0)
+
+  assert.equal(await page.locator('.feed-icon').count(), 0)
+  const attachment = reader.getByRole('link', { name: 'Open audio/video attachment' })
+  assert.equal(await attachment.getAttribute('href'), 'https://feed.invalid/episode.mp3')
+  assert.equal(await attachment.getAttribute('target'), '_blank')
+  assert.equal(await attachment.getAttribute('rel'), 'noopener noreferrer')
+  assert.equal(await reader.frameLocator('iframe').locator('audio, video, source').count(), 0)
+  assert.equal((await ctx.request.get(`${origin}/api/v1/feeds/1/icon`)).status(), 404)
+
+  // The real route cannot fetch this reserved hostname; alt text survives.
+  const imageButton = (label = 'Load images') =>
+    reader.getByRole('button', { name: label, exact: true })
+  await imageButton().click()
+  await reader.getByText('No supported images were available.').waitFor()
+  assert.equal(await reader.frameLocator('iframe').locator('img').count(), 0)
+  assert(calls.includes('POST /api/v1/articles/65/images'))
+
+  // Mock only successful media payloads in Chromium; Go fixture tests exercise
+  // the checked transport, real encoder, and ID lookups without public DNS.
+  const imageVariants = []
+  await page.route('**/api/v1/articles/65/images', (route) => {
+    assert.equal(route.request().method(), 'POST')
+    const { fulltext } = route.request().postDataJSON()
+    imageVariants.push(fulltext)
+    return route.fulfill({
+      json: {
+        html: `<p>${fulltext ? 'Extracted fixture prose.' : 'Fixture paragraph 65'}</p>
+        <img data-dripfeed-image="0" srcset="https://feed.invalid/large" alt="${fulltext ? 'Extracted raster' : 'Excerpt raster'}">
+        <img src="https://feed.invalid/never" alt="Blocked raw image">
+        <svg><image href="https://feed.invalid/vector"></svg>`,
+        base_url: 'https://publisher.invalid/articles/65',
+        images: [{ mime: 'image/png', data: png }],
+      },
+    })
+  })
+  const checkRaster = async (alt) => {
+    const frame = reader.frameLocator('iframe')
+    assert.deepEqual(
+      await frame.getByRole('img', { name: alt }).evaluate(async (image) => {
+        await image.decode()
+        return [image.naturalWidth, image.naturalHeight, image.src.split(',')[0]]
+      }),
+      [2, 1, 'data:image/png;base64'],
+    )
+    await frame.getByText('Blocked raw image').waitFor()
+    assert.equal(await frame.locator('img').count(), 1)
+    assert.equal(
+      await frame.locator('svg, [srcset], [data-dripfeed-image], audio, video').count(),
+      0,
+    )
+    assert.match(await reader.locator('iframe').getAttribute('srcdoc'), /img-src data:/)
+  }
+  await imageButton().click()
+  await checkRaster('Excerpt raster')
+  await imageButton('Hide images').click()
+  await reader.frameLocator('iframe').getByText('Image caption').waitFor()
+  assert.equal(await reader.frameLocator('iframe').locator('img').count(), 0)
+  assert.doesNotMatch(await reader.locator('iframe').getAttribute('srcdoc'), /img-src data:/)
 
   // Tab B takes a snapshot before tab A opens 64; both tabs share IndexedDB.
   const tabB = await ctx.newPage()
@@ -319,6 +386,45 @@ try {
     'POST /api/v1/articles/64/fulltext',
     'POST /api/v1/articles/65/fulltext',
   ])
+  assert.deepEqual(imageVariants, [false])
+  await imageButton().click()
+  await checkRaster('Extracted raster')
+  await reader.getByRole('button', { name: 'Feed excerpt', exact: true }).click()
+  await frame.getByText('Fixture paragraph 65').waitFor()
+  assert.equal(await frame.locator('img').count(), 0)
+  assert.deepEqual(imageVariants, [false, true])
+
+  const iconCalls = []
+  await page.route('**/api/v1/feeds/1/icon', (route) => {
+    iconCalls.push(route.request().url())
+    return route.fulfill({ contentType: 'image/png', body: Buffer.from(png, 'base64') })
+  })
+  const setIcons = async (enabled) => {
+    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Settings' })
+    const setting = dialog.getByRole('checkbox', { name: 'Show feed icons' })
+    await setting.click()
+    assert.equal(await setting.isChecked(), enabled)
+    await dialog.getByRole('button', { name: 'close', exact: true }).click()
+    await dialog.waitFor({ state: 'hidden' })
+  }
+  const checkIcon = async (scope) => {
+    const icon = page.locator(`${scope} img.feed-icon`).first()
+    await icon.waitFor()
+    assert.equal(await icon.getAttribute('src'), '/api/v1/feeds/1/icon')
+    assert.equal(
+      await icon.evaluate(async (image) => {
+        await image.decode()
+        return image.naturalWidth
+      }),
+      2,
+    )
+  }
+  assert.deepEqual(iconCalls, [])
+  await setIcons(true)
+  await checkIcon('nav')
+  await checkIcon('.item')
+
   assert.equal(
     (await (await ctx.request.get(`${origin}/api/v1/articles/65`)).json()).content.includes(
       'Fixture paragraph 65',
@@ -346,6 +452,16 @@ try {
   await page.waitForURL((url) => !url.searchParams.has('nativeItem'))
   await page.getByText('Synthetic article 65', { exact: true }).first().waitFor()
   assert.equal(await missing.count(), 0)
+  await checkIcon('.newspaper-story')
+  await setIcons(false)
+  await page.locator('.feed-icon').first().waitFor({ state: 'detached' })
+  const requestsWhenHidden = iconCalls.length
+  await page.reload()
+  await page.locator('.newspaper-story').first().waitFor()
+  assert.equal(await page.locator('.feed-icon').count(), 0)
+  assert.equal(iconCalls.length, requestsWhenHidden)
+  assert(iconCalls.length > 0 && iconCalls.every((url) => url === `${origin}/api/v1/feeds/1/icon`))
+  assert.deepEqual(imageVariants, [false, true])
   await page.getByRole('radio', { name: 'List', exact: true }).click()
 
   await page.getByRole('button', { name: /^Starred/ }).click()
@@ -600,6 +716,8 @@ try {
           'two-tab cached detail',
           'off-page unread totals; bulk failure and retry, one change, independent-cache replay without off-page metadata, and star/body preservation',
           'full article: manual fallback, keyboard feed settings, explicit-open auto-load, native sanitizer, alternate body toggle',
+          'media: opt-in raster decode, no publisher browser requests, variant isolation, safe attachment links',
+          'favicons: native ID route, all three surfaces, persisted hide preference',
           'transient retry',
           'missing detail return',
           'local app Basic Auth separate from write-only feed credentials',
@@ -607,6 +725,7 @@ try {
           'dismissed queued form never POSTs; an in-flight POST cannot close a newer form',
         ],
         calls,
+        media: { imageVariants, sameOriginIconRequests: iconCalls.length },
         auth: { challenges, authorized },
         blocked,
         errors,

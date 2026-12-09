@@ -15,9 +15,6 @@ function item(id: number, feedId: number, pubDate: number | null): NewsItem {
     author: null,
 
     body: '',
-    enclosureMime: null,
-    enclosureLink: null,
-    mediaThumbnail: null,
 
     unread: true,
     starred: false,

@@ -6,6 +6,7 @@ import {
   loadArticle,
   loadHistory,
   loadFulltext,
+  loadArticleImages,
   mutateNative,
   onStoreChange,
   syncNative,
@@ -185,6 +186,8 @@ export function useStore(view: View, showMode: ShowMode) {
       },
       openFulltext: (id: number, automatic: boolean) =>
         owner ? loadFulltext(owner, id, automatic) : Promise.resolve(null),
+      openImages: (id: number, extracted: boolean, signal: AbortSignal) =>
+        owner ? loadArticleImages(owner, id, extracted, signal) : Promise.resolve(null),
       syncNow,
       clearError: () => setError(null),
     }

@@ -10,7 +10,6 @@ function feed(id: number, folderId: number | null): NewsFeed {
     title: `Feed ${id} & <news> "quoted" 'title'`,
     url: `https://example.com/feed/${id}?a=1&b=<two>&quote="&apostrophe='`,
     link: `https://example.com/${id}?a=1&b=<two>&quote="&apostrophe='`,
-    faviconLink: null,
 
     unreadCount: 0,
   }
