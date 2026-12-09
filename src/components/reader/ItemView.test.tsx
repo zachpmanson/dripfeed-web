@@ -46,7 +46,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function render(items: NewsItem[] = [item()]) {
+async function render(items: NewsItem[] = [item()], onFeedClick: (feedId: number) => void = () => {}) {
   await act(async () => {
     root.render(
       <div>
@@ -60,7 +60,7 @@ async function render(items: NewsItem[] = [item()]) {
             articleCss=""
             dimBoilerplate={false}
             recentBodies={[]}
-            onFeedClick={() => {}}
+            onFeedClick={onFeedClick}
           />
         ))}
       </div>,
@@ -116,6 +116,27 @@ it('shows the synced byline as text in reader chrome and omits an absent author'
   expect(container.querySelector('iframe')?.srcdoc).not.toContain(author)
   await render()
   expect(container.querySelector('article')?.textContent).not.toContain('by ')
+})
+
+it('lets a very long byline truncate before the feed button and keeps the button operable', async () => {
+  const author = 'Ada<News>'.repeat(28)
+  const feedClick = vi.fn()
+  const selected = { ...item(), author, pubDate: 1_720_000_000_000 }
+  await render([selected], feedClick)
+  const feed = container.querySelector<HTMLButtonElement>(
+    'button[title="Feed — show this feed"]',
+  )!
+  const byline = feed.nextElementSibling!
+  expect(feed.classList.contains('shrink-0')).toBe(true)
+  expect(feed.classList.contains('max-w-1/2')).toBe(true)
+  expect(byline.classList.contains('min-w-0')).toBe(true)
+  expect(byline.classList.contains('truncate')).toBe(true)
+  expect(byline.textContent).toBe(`by ${author}`)
+  expect(byline.getAttribute('title')).toBe(author)
+  feed.focus()
+  expect(document.activeElement).toBe(feed)
+  await act(async () => feed.click())
+  expect(feedClick).toHaveBeenCalledWith(selected.feedId)
 })
 
 it('reader Tabler filled/outline states preserve mark-read and star actions', async () => {

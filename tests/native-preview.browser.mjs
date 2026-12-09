@@ -18,6 +18,7 @@ const { chromium } = await import(
 )
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=='
+const longByline = 'Ada<News>'.repeat(28)
 const work = await mkdtemp(join(tmpdir(), 'dripfeed-native-'))
 let go, vite, browser
 try {
@@ -96,6 +97,7 @@ try {
         Number(i === 66),
       )
     }
+    db.prepare('UPDATE articles SET author=? WHERE id=65').run(longByline)
     db.prepare(`INSERT INTO article_fulltext(article_id,html,base_url) VALUES (65,?,?)`).run(
       `<article><p>Extracted fixture prose.</p>
         <base href="https://ignored.invalid/"><img src="https://feed.invalid/photo" alt="Photo caption in full article">
@@ -183,6 +185,16 @@ try {
   assert.deepEqual(calls, ['GET /api/v1/bootstrap?recent=10', 'GET /api/v1/articles/65'])
   await reader.frameLocator('iframe').getByText('Image caption').waitFor()
   assert.equal(await reader.frameLocator('iframe').locator('img').count(), 0)
+
+  const originalViewport = page.viewportSize()
+  await page.setViewportSize({ width: 880, height: 720 })
+  const feedButton = reader.getByRole('button', { name: 'Synthetic feed', exact: true })
+  const byline = reader.getByText(`by ${longByline}`, { exact: true })
+  assert((await reader.boundingBox()).width <= 300, 'expected a narrow reader pane')
+  assert(await byline.evaluate((el) => el.scrollWidth > el.clientWidth))
+  assert(await feedButton.evaluate((el) => el.scrollWidth <= el.clientWidth))
+  await feedButton.click({ trial: true })
+  await page.setViewportSize(originalViewport)
 
   assert.equal(await page.locator('.feed-icon').count(), 0)
   const attachment = reader.getByRole('link', { name: 'Open audio/video attachment' })
@@ -720,6 +732,7 @@ try {
         result: 'passed',
         browser: browser.version(),
         checks: [
+          'long byline truncates without clipping the feed button in a narrow reader',
           'two-tab cached detail',
           'off-page unread totals; bulk failure and retry, one change, independent-cache replay without off-page metadata, and star/body preservation',
           'full article: manual fallback, keyboard feed settings, explicit-open auto-load, native sanitizer, alternate body toggle',

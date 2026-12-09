@@ -206,18 +206,27 @@ export function ItemView({
   return (
     <article className="flex min-h-0 flex-col overflow-y-auto p-4 md:px-6">
       <ReaderHeader item={item} focusTitle={focusTitle} actions={actions} readOnly={readOnly} />
-      <div className="mb-4 flex items-baseline gap-2 text-xs text-app-muted">
-        <button
-          className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap border-0 bg-transparent p-0 text-xs text-app-accent hover:underline"
-          title={`${feedTitle(item.feedId)} — show this feed`}
-          onClick={() => onFeedClick(item.feedId)}
-        >
-          {feedTitle(item.feedId)}
-        </button>
-        {item.author && <span className="text-app-muted">by {item.author}</span>}
-        <span className="ml-auto text-right text-app-muted">
-          {item.pubDate ? new Date(item.pubDate).toLocaleString() : ''}
-        </span>
+      <div className="mb-4 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-app-muted">
+        <div className="flex min-w-0 flex-[1_1_12rem] items-baseline gap-x-2">
+          <button
+            type="button"
+            className={`${item.author ? 'max-w-1/2' : 'max-w-full'} shrink-0 truncate border-0 bg-transparent p-0 text-xs text-app-accent hover:underline`}
+            title={`${feedTitle(item.feedId)} — show this feed`}
+            onClick={() => onFeedClick(item.feedId)}
+          >
+            {feedTitle(item.feedId)}
+          </button>
+          {item.author && (
+            <span className="min-w-0 truncate" title={item.author}>
+              by {item.author}
+            </span>
+          )}
+        </div>
+        {item.pubDate && (
+          <span className="ml-auto max-w-full text-right">
+            {new Date(item.pubDate).toLocaleString()}
+          </span>
+        )}
       </div>
       {(canExtract || canLoadImages || attachment) && (
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">

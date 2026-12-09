@@ -19,7 +19,7 @@ func TestArticlePreviewText(t *testing.T) {
 		{"visible prose", `<script>leak()</script><style>leak</style><template>leak</template><nav>menu</nav><p>One &amp; <em>two</em><br>three</p><div hidden>secret</div><span aria-hidden="TRUE">secret</span><svg><text>vector</text></svg><p>Four<img src="https://publisher.example/pixel" alt="asset"></p>`, "One & two three Four"},
 		{"malformed markup", `<p>First <b>paragraph`, "First paragraph"},
 		{"decoded literal text", `<p>&lt;tag&gt; &amp;amp;</p>`, "<tag> &amp;"},
-		{"input budget", `<script>` + strings.Repeat("x", maxPreviewHTML) + `</script><p>Outside the budget</p>`, ""},
+		{"input budget", `<script>` + strings.Repeat("x", maxPreviewInput) + `</script><p>Outside the budget</p>`, ""},
 		{"output budget", strings.Repeat("😀", maxExcerptRunes+1), strings.Repeat("😀", maxExcerptRunes) + "…"},
 		{"inline spacing", `<p>New<em>spaper</em></p><p>Next</p>`, "Newspaper Next"},
 	} {
@@ -34,7 +34,7 @@ func TestArticlePreviewText(t *testing.T) {
 		Description: `<img src="https://publisher.example/image">`,
 		Content:     `<p>Body fallback</p>`,
 		Authors:     []*gofeed.Person{nil, {Email: "contact@example.org"}, {Name: name}},
-	})
+	}, excerptFormats{summary: excerptMarkup, content: excerptMarkup})
 	if got.excerpt != "Body fallback" || got.author == "" || len(got.author) > maxAuthorBytes || !utf8.ValidString(got.author) || !strings.HasPrefix(name, got.author) {
 		t.Fatalf("fallback / author bound: %+v", got)
 	}
@@ -42,18 +42,49 @@ func TestArticlePreviewText(t *testing.T) {
 
 func TestPollArticlePreviewMetadata(t *testing.T) {
 	const readerBody = `<p>Reader body only <img src="https://publisher.example/asset"></p>`
-	for _, tc := range []struct{ name, xml, excerpt, author string }{
+	for _, tc := range []struct{ name, xml, excerpt, author, body string }{
 		{
 			"RSS", `<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><title>RSS</title><item><guid>1</guid>
 <description><![CDATA[<p>RSS &amp; summary</p><a href="https://publisher.example/href">Read more</a>]]></description>
 <dc:creator>Ada News</dc:creator><content:encoded><![CDATA[` + readerBody + `]]></content:encoded></item></channel></rss>`,
-			"RSS & summary Read more", "Ada News",
+			"RSS & summary Read more", "Ada News", readerBody,
 		},
 		{
-			"Atom", `<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom</title><id>urn:feed:test</id><entry><id>urn:entry:test</id>
+			"RSS email-only author masks DC creator", `<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>RSS</title><item><guid>1</guid>
+<description>Summary</description><author>ignored@example.org</author><dc:creator>other@example.org</dc:creator>
+<dc:creator>https://publisher.example/author</dc:creator><dc:creator>Ada &lt;News&gt; &amp;amp;</dc:creator></item></channel></rss>`,
+			"Summary", "Ada <News> &amp;", "Summary",
+		},
+		{
+			"RSS named author takes precedence", `<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/"><channel><title>RSS</title><item><guid>1</guid>
+<description>Summary</description><author>ignored@example.org (Ada &lt;News&gt;)</author><dc:creator>Other Desk</dc:creator></item></channel></rss>`,
+			"Summary", "Ada <News>", "Summary",
+		},
+		{
+			"Atom HTML", `<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom</title><id>urn:feed:test</id><entry><id>urn:entry:test</id>
 <summary type="html">&lt;p&gt;Atom summary&lt;/p&gt;</summary><author><name>Lee News</name><email>ignored@example.org</email><uri>https://publisher.example/author</uri></author>
 <content type="html"><![CDATA[` + readerBody + `]]></content></entry></feed>`,
-			"Atom summary", "Lee News",
+			"Atom summary", "Lee News", readerBody,
+		},
+		{
+			"Atom default summary stays decoded text", `<a:feed xmlns:a="http://www.w3.org/2005/Atom" xmlns:ext="urn:extension"><a:entry><a:id>urn:entry:test</a:id>
+<a:summary>Literal &lt;em&gt;news&lt;/em&gt; &amp;amp; 2 &lt; 3</a:summary><ext:summary type="html">Ignore this</ext:summary>
+<a:author><a:name>ignored@example.org</a:name></a:author><a:author><a:name>Lee &lt;News&gt; &amp;amp;</a:name></a:author>
+<a:content type="html"><![CDATA[` + readerBody + `]]></a:content></a:entry><ext:entry><a:summary type="html">Ignore this too</a:summary></ext:entry></a:feed>`,
+			"Literal <em>news</em> &amp; 2 < 3", "Lee <News> &amp;", readerBody,
+		},
+		{
+			"Atom plain MIME content fallback", `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>urn:entry:test</id>
+<summary type="html">&lt;img src="https://publisher.example/ignored"&gt;</summary>
+<content type="text/plain; charset=UTF-8">&lt;p&gt;Plain &amp; &amp;lt;tag&amp;gt;&lt;/p&gt;</content>
+<author><name>urn:author:contact</name><email>ignored@example.org</email><uri>https://publisher.example/author</uri></author></entry></feed>`,
+			"<p>Plain & &lt;tag&gt;</p>", "", "<p>Plain & &lt;tag&gt;</p>",
+		},
+		{
+			"Atom XHTML summary", `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>urn:entry:test</id>
+<summary type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>One <em>two</em></p><p hidden="hidden">Ignore this</p><p>&lt;three&gt;</p></div></summary>
+<content type="html"><![CDATA[` + readerBody + `]]></content></entry></feed>`,
+			"One two <three>", "", readerBody,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -81,7 +112,7 @@ func TestPollArticlePreviewMetadata(t *testing.T) {
 				if got.Excerpt != tc.excerpt || got.Author != tc.author || got.Read != read || got.Starred != starred || got.FeedID != f.ID {
 					t.Fatalf("unexpected metadata: %s", raw)
 				}
-				for _, unexpected := range []string{`"content"`, "Reader body only", "publisher.example", "ignored@example.org"} {
+				for _, unexpected := range []string{`"content"`, "Reader body only", "publisher.example", "@example.org", "urn:author:contact"} {
 					if strings.Contains(string(raw), unexpected) {
 						t.Fatalf("unexpected %q in metadata: %s", unexpected, raw)
 					}
@@ -108,7 +139,7 @@ func TestPollArticlePreviewMetadata(t *testing.T) {
 				t.Fatal(err)
 			}
 			detail := call[articleDetail](t, s, "GET", path, "", 200)
-			if detail.Content != readerBody || !detail.Read || !detail.Starred || detail.Author != tc.author || detail.Excerpt != tc.excerpt {
+			if detail.Content != tc.body || !detail.Read || !detail.Starred || detail.Author != tc.author || detail.Excerpt != tc.excerpt {
 				t.Fatalf("detail changed: %+v", detail)
 			}
 			page := call[changePage](t, s, "GET", "/changes?after=0", "", 200)

@@ -83,7 +83,7 @@ WHERE f.next_poll<=? ORDER BY f.next_poll,f.id LIMIT 1`, p.now().Unix()).
 		} else {
 			response, fetchErr = p.fetch(ctx, f.URL, f.validators)
 		}
-		var parsed *gofeed.Feed
+		var parsed *parsedFeed
 		if fetchErr == nil && !response.NotModified {
 			parsed, fetchErr = parseFeed(response.Body)
 		}
@@ -132,7 +132,12 @@ func (t *channelImageTranslator) Translate(raw any) (*gofeed.Feed, error) {
 	return feed, err
 }
 
-func parseFeed(body []byte) (*gofeed.Feed, error) {
+type parsedFeed struct {
+	*gofeed.Feed
+	atomFormats []excerptFormats
+}
+
+func parseFeed(body []byte) (*parsedFeed, error) {
 	// The feed parser supports recursive extension elements. Bound XML nesting
 	// before passing untrusted XML to it, and disallow directives (e.g. DTDs).
 	if len(body) > maxFeedBody {
@@ -142,6 +147,11 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 	d.CharsetReader = charset.NewReaderLabel
 	d.Entity = xml.HTMLEntity
 	depth, roots, attributes := 0, 0, 0
+	// gofeed decodes Atom text constructs but drops their types from the
+	// translated items. Record the types during the existing XML preflight.
+	var atomFormats []excerptFormats
+	var atomRoot, atomEntry bool
+	atomEntries := 0
 	// The downstream parser copies in-scope namespaces per element.
 	var namespaces [65]int
 	namespaceWork := 0
@@ -187,6 +197,28 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 			if namespaceWork > 200000 {
 				return nil, errors.New("feed XML has too many in-scope namespace bindings")
 			}
+			switch {
+			case depth == 1:
+				atomRoot = strings.EqualFold(token.Name.Local, "feed")
+			case atomRoot && depth == 2:
+				atomEntry = nativeAtomName(token.Name) && strings.EqualFold(token.Name.Local, "entry")
+				if atomEntry {
+					atomEntries++
+					if atomEntries <= maxItems {
+						atomFormats = append(atomFormats, excerptFormats{})
+					}
+				}
+			case depth == 3 && atomEntry && atomEntries <= maxItems && nativeAtomName(token.Name):
+				// The active native entry's direct children only. Like gofeed,
+				// a later duplicate construct wins.
+				formats := &atomFormats[atomEntries-1]
+				switch strings.ToLower(token.Name.Local) {
+				case "summary":
+					formats.summary = atomExcerptFormat(token.Attr)
+				case "content":
+					formats.content = atomExcerptFormat(token.Attr)
+				}
+			}
 		case xml.EndElement:
 			depth--
 		case xml.Directive:
@@ -203,10 +235,13 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 	if err != nil || parsed == nil || (parsed.FeedType != "rss" && parsed.FeedType != "atom") {
 		return nil, errors.New("could not parse RSS or Atom feed")
 	}
-	return parsed, nil
+	if parsed.FeedType != "atom" || len(parsed.Items) != atomEntries {
+		atomFormats = nil
+	}
+	return &parsedFeed{Feed: parsed, atomFormats: atomFormats}, nil
 }
 
-func (p poller) record(ctx context.Context, id int64, response fetched, parsed *gofeed.Feed, fetchErr error) error {
+func (p poller) record(ctx context.Context, id int64, response fetched, parsed *parsedFeed, fetchErr error) error {
 	checked := p.now().Unix()
 	// Parse only the bounded incoming batch, before taking the DB connection.
 	var previews []articlePreview
@@ -216,7 +251,13 @@ func (p poller) record(ctx context.Context, id int64, response fetched, parsed *
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			previews[i] = previewForItem(parsed.Items[i])
+			var formats excerptFormats
+			if parsed.FeedType == "rss" {
+				formats = excerptFormats{summary: excerptMarkup, content: excerptMarkup}
+			} else if i < len(parsed.atomFormats) {
+				formats = parsed.atomFormats[i]
+			}
+			previews[i] = previewForItem(parsed.Items[i], formats)
 		}
 	}
 	return transact(ctx, p.db, func(tx *sql.Tx) error {
