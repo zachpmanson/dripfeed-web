@@ -2,6 +2,7 @@ import { ApiError, ApiTransportError, needsSignIn } from './api/client'
 import {
   fetchArticle,
   fetchArticleImages,
+  fetchArticlePlayback,
   fetchBootstrap,
   fetchChanges,
   fetchHistory,
@@ -17,6 +18,7 @@ import {
   dbCanLoadFulltext,
   dbCheckpoint,
   dbDetailState,
+  dbOwnsAttachment,
   dbHistoryState,
   dbRequireRestore,
   NATIVE_DB_NAME,
@@ -263,6 +265,27 @@ export async function loadArticleImages(
   if (!(await stillOwned())) return null
   const rasters = articleRasterSources(images)
   return rasters.length ? sanitizeArticleHtml(html, base_url, rasters) : ''
+}
+
+// Playback is memory-only and never enters the mirror write queue.
+export async function loadArticlePlayback(
+  epoch: string,
+  id: number,
+  attachment: string,
+  signal: AbortSignal,
+  canRequest: () => boolean,
+) {
+  const online = () =>
+    canRequest() && !signal.aborted && !needsSignIn() && navigator.onLine
+  const stillOwned = async () => {
+    if (!online()) return false
+    if (await dbOwnsAttachment(epoch, id, attachment)) return online()
+    publish()
+    return false
+  }
+  if (!(await stillOwned()) || !online()) return null
+  const blob = await fetchArticlePlayback(id, signal)
+  return (await stillOwned()) ? blob : null
 }
 
 export type RunMutation = (write: () => Promise<unknown>) => Promise<void>

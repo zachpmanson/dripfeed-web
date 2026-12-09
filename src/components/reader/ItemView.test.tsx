@@ -211,3 +211,91 @@ it('cancels opt-in media on navigation and ignores a late result even if the fet
   expect(container.querySelector('iframe')!.srcdoc).toContain('Excerpt 2')
   expect(container.querySelector('iframe')!.srcdoc).not.toMatch(/Late media|img-src/)
 })
+
+it('only mounts trusted opt-in playback and disposes URLs on error, offline and ownership change', async () => {
+  const attachment = 'https://example.com/fixture.mp3'
+  let complete!: (blob: Blob) => void
+  const loadPlayback = vi.fn<(id: number, attachment: string, signal: AbortSignal) => Promise<Blob>>(
+    () => new Promise((resolve) => { complete = resolve }),
+  )
+  const create = vi.fn().mockReturnValueOnce('blob:fixture-1').mockReturnValueOnce('blob:fixture-2')
+  const revoke = vi.fn()
+  // jsdom does not implement object URLs or native decoding.
+  vi.stubGlobal('URL', class extends URL {
+    static createObjectURL = create
+    static revokeObjectURL = revoke
+  })
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  const reset = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+  const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+  try {
+    const select = (id: number, owner = 'first view', url = attachment, loaded = true) =>
+      act(async () => root.render(
+        <ItemView
+          item={{ ...item(id), contentLoaded: loaded, attachmentUrl: url }}
+          actions={actions}
+          loadPlayback={loadPlayback}
+          playbackOwner={owner}
+          feedTitle={() => 'Feed'}
+          articleCssMode="default"
+          articleCss=""
+          dimBoilerplate={false}
+          recentBodies={[]}
+          onFeedClick={() => {}}
+        />,
+      ))
+    const button = (label: string) =>
+      [...container.querySelectorAll('button')].find((el) => el.textContent === label)
+    await select(1, 'first view', '')
+    expect(button('Load player')).toBeUndefined()
+    await select(1, 'first view', attachment, false)
+    expect(button('Load player')).toBeUndefined()
+    await select(1)
+    expect(loadPlayback).not.toHaveBeenCalled()
+    const iframeSource = container.querySelector('iframe')?.srcdoc
+    await act(async () => button('Load player')!.click())
+    const [id, url, first] = loadPlayback.mock.calls[0]
+    expect([id, url, first.aborted]).toEqual([1, attachment, false])
+    await act(async () => complete(new Blob(['fixture'], { type: 'audio/mpeg' })))
+    const audio = container.querySelector('audio')!
+    expect(audio.controls).toBe(true)
+    expect(audio.autoplay).toBe(false)
+    expect(audio.getAttribute('src')).toBe('blob:fixture-1')
+    expect(container.querySelector('iframe')?.srcdoc).toBe(iframeSource)
+    const fallback = container.querySelector('a[href="https://example.com/fixture.mp3"]')!
+    expect(fallback.getAttribute('rel')).toBe('noopener noreferrer')
+    await act(async () => { audio.dispatchEvent(new Event('error')) })
+    expect(container.querySelector('audio')).toBeNull()
+    expect(container.querySelector('[role="status"]')?.textContent).toMatch(/unavailable/)
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:fixture-1')
+    await act(async () => button('Load player')!.click())
+    await act(async () => complete(new Blob(['fixture'], { type: 'video/mp4' })))
+    const video = container.querySelector('video')!
+    expect(video.playsInline).toBe(true)
+    expect(video.controls).toBe(true)
+    online.mockReturnValue(false)
+    await act(async () => { window.dispatchEvent(new Event('offline')) })
+    expect(container.querySelector('video')).toBeNull()
+    expect(button('Load player')).toBeUndefined()
+    expect(revoke.mock.calls).toEqual([['blob:fixture-1'], ['blob:fixture-2']])
+    expect(pause).toHaveBeenCalledTimes(2)
+    expect(reset).toHaveBeenCalledTimes(2)
+    online.mockReturnValue(true)
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    await act(async () => button('Load player')!.click())
+    const cancelled = loadPlayback.mock.calls[2][2]
+    await select(1, 'second view')
+    expect(cancelled.aborted).toBe(true)
+    await act(async () => complete(new Blob(['late'], { type: 'audio/mpeg' })))
+    expect(create).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('audio, video')).toBeNull()
+    await act(async () => button('Load player')!.click())
+    await act(async () => button('Cancel player load')!.click())
+    expect(loadPlayback.mock.calls[3][2].aborted).toBe(true)
+    expect(button('Load player')).not.toBeUndefined()
+  } finally {
+    pause.mockRestore()
+    reset.mockRestore()
+    online.mockRestore()
+  }
+})

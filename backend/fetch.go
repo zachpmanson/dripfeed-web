@@ -220,15 +220,16 @@ type fetched struct {
 type fetcher func(context.Context, string, validators) (fetched, error)
 
 type fetchProfile struct {
-	accept  string
-	kinds   []string
-	timeout time.Duration
-	maxBody int
+	accept     string
+	kinds      []string
+	timeout    time.Duration
+	maxBody    int
+	wholeHTTPS bool
 }
 
 var (
-	feedProfile = fetchProfile{"application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1", nil, 12 * time.Second, maxFeedBody}
-	htmlProfile = fetchProfile{"text/html", []string{"text/html"}, 5 * time.Second, maxPageHTML}
+	feedProfile = fetchProfile{"application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1", nil, 12 * time.Second, maxFeedBody, false}
+	htmlProfile = fetchProfile{"text/html", []string{"text/html"}, 5 * time.Second, maxPageHTML, false}
 )
 
 func safeFetcher(lookup resolver, connect connector) fetcher {
@@ -253,11 +254,14 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 	appHost := ""
 	if app != nil {
 		appHost = strings.TrimSuffix(strings.ToLower(app.Hostname()), ".")
+		if ip, err := netip.ParseAddr(appHost); err == nil {
+			appHost = ip.Unmap().String()
+		}
 	}
 	isFeed := profile.kinds == nil
 	validate := func(raw string) (*url.URL, error) {
 		u, err := feedURL(raw)
-		if err == nil && !isFeed && u.Hostname() == appHost {
+		if err == nil && ((!isFeed && u.Hostname() == appHost) || (profile.wholeHTTPS && u.Scheme != "https")) {
 			return nil, errors.New("resource site is not allowed")
 		}
 		return u, err
@@ -348,7 +352,11 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 			return fetched{}, errors.New("feed used an unsupported content encoding")
 		}
 		if !isFeed {
-			kind, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+			kind := resp.Header.Get("Content-Type")
+			var err error
+			if !profile.wholeHTTPS {
+				kind, _, err = mime.ParseMediaType(kind)
+			}
 			if err != nil || !slices.Contains(profile.kinds, kind) || len(resp.Header.Values("Content-Type")) != 1 {
 				return fetched{}, errors.New("response used an unsupported content type")
 			}
@@ -356,6 +364,16 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 		}
 		if resp.ContentLength > int64(profile.maxBody) {
 			return fetched{}, errors.New("response body exceeds byte limit")
+		}
+		if profile.wholeHTTPS {
+			if len(resp.Header.Values("Content-Range")) != 0 || resp.Uncompressed {
+				return fetched{}, errors.New("expected a whole identity response")
+			}
+			result.Body, err = readCompleteBody(resp.Body, resp.ContentLength, profile.maxBody)
+			if err == nil && (len(resp.Trailer.Values("Content-Range")) != 0 || len(resp.Trailer.Values("Content-Encoding")) != 0) {
+				return fetched{}, errors.New("expected a whole identity response")
+			}
+			return result, err
 		}
 		result.Body, err = io.ReadAll(io.LimitReader(resp.Body, int64(profile.maxBody)+1))
 		if err != nil {

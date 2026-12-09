@@ -19,6 +19,13 @@ const { chromium } = await import(
 const png =
   'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg=='
 const longByline = 'Ada<News>'.repeat(28)
+// Synthetic silence: 120 MPEG-1 Layer III mono frames, 128 kbps / 44.1 kHz.
+// Each frame contains zero side info and no coded coefficients. No external asset.
+const silence = Buffer.alloc(417 * 120)
+for (let offset = 0; offset < silence.length; offset += 417) {
+  silence.set([0xff, 0xfb, 0x90, 0xc0], offset)
+}
+const playbackPath = '/api/v1/articles/65/playback'
 const work = await mkdtemp(join(tmpdir(), 'dripfeed-native-'))
 let go, vite, browser
 try {
@@ -107,7 +114,9 @@ try {
       'https://publisher.invalid/articles/65',
     )
     db.exec(
-      `UPDATE articles SET attachment_url='https://feed.invalid/episode.mp3' WHERE id=65; COMMIT;`,
+      `UPDATE articles SET attachment_url='https://feed.invalid/episode.mp3',
+        content=content || '<video src="https://feed.invalid/raw" poster="https://feed.invalid/poster"><source src="https://feed.invalid/source"><track src="https://feed.invalid/track"></video>'
+        WHERE id=65; COMMIT;`,
     )
   } finally {
     db.close()
@@ -117,6 +126,8 @@ try {
   let requireAuth = false
   let challenges = 0
   const authorized = []
+  let syntheticPlayback = false
+  const playbackEvidence = []
   vite = await viteServer({
     server: { port, strictPort: true, proxy: { '^/api/v1(?:/|$)': { target } } },
     plugins: [
@@ -133,6 +144,28 @@ try {
             authorized.push(req.url)
             delete req.headers.authorization
             next()
+          })
+          server.middlewares.use((req, res, next) => {
+            if (req.url !== playbackPath || req.method !== 'POST') return next()
+            playbackEvidence.push([
+              req.headers.origin,
+              req.headers['sec-fetch-site'],
+              req.headers['sec-fetch-mode'],
+              req.headers['sec-fetch-dest'],
+              req.headers.authorization,
+            ])
+            if (!syntheticPlayback) return next()
+            req.resume()
+            res.writeHead(200, {
+              'Content-Type': 'audio/mpeg',
+              'Content-Length': silence.length,
+              'Cache-Control': 'no-store',
+              'X-Content-Type-Options': 'nosniff',
+              'Cross-Origin-Resource-Policy': 'same-origin',
+              'Content-Disposition': 'attachment',
+              'Content-Security-Policy': "sandbox; default-src 'none'",
+            })
+            res.end(silence)
           })
         },
       },
@@ -202,6 +235,51 @@ try {
   assert.equal(await attachment.getAttribute('target'), '_blank')
   assert.equal(await attachment.getAttribute('rel'), 'noopener noreferrer')
   assert.equal(await reader.frameLocator('iframe').locator('audio, video, source').count(), 0)
+  assert.equal(playbackEvidence.length, 0)
+  const playerButton = (name) => reader.getByRole('button', { name, exact: true })
+  // The real Go route admits this browser POST but cannot fetch the reserved host.
+  const realPlayback = page.waitForResponse((response) => response.url() === origin + playbackPath)
+  await playerButton('Load player').click()
+  assert.equal((await realPlayback).status(), 422)
+  await reader.getByRole('status').filter({ hasText: 'Playback unavailable' }).waitFor()
+  assert.deepEqual(playbackEvidence[0], [origin, 'same-origin', 'same-origin', 'empty', undefined])
+  assert.equal(await reader.locator('audio, video').count(), 0)
+  assert.equal((await ctx.request.post(origin + playbackPath, { data: {} })).status(), 403)
+  assert.equal((await ctx.request.post(origin + playbackPath, {
+    data: {}, headers: { Origin: origin, 'Sec-Fetch-Site': 'same-site' },
+  })).status(), 403)
+
+  // Replace only the API response for decode/seek; no publisher is contacted.
+  const iframeBefore = await reader.locator('iframe').getAttribute('srcdoc')
+  syntheticPlayback = true
+  await playerButton('Load player').click()
+  const audio = reader.locator('audio[controls]')
+  await audio.waitFor({ state: 'attached' })
+  await page.waitForFunction(() => document.querySelector('audio')?.readyState >= 1)
+  assert.match(await audio.getAttribute('src'), /^blob:/)
+  const playbackPosts = () => calls.filter((call) => call === `POST ${playbackPath}`).length
+  const postsBeforeSeek = playbackPosts()
+  await audio.evaluate(async (el) => {
+    if (!el.paused || !(el.duration > 2)) throw new Error('unexpected initial player state')
+    el.muted = true
+    await el.play()
+    if (el.paused) throw new Error('fixture failed to play')
+    el.pause()
+    async function seek(time) {
+      const sought = new Promise((resolve) => el.addEventListener('seeked', resolve, { once: true }))
+      el.currentTime = time
+      await sought
+      if (Math.abs(el.currentTime - time) > 0.2) throw new Error('fixture failed to seek')
+    }
+    await seek(1.8)
+    await seek(0.5)
+  })
+  assert.equal(playbackPosts(), postsBeforeSeek)
+  assert.equal(await reader.locator('iframe').getAttribute('srcdoc'), iframeBefore)
+  await playerButton('Hide player').click()
+  assert.equal(await audio.count(), 0)
+  syntheticPlayback = false
+
   const iconPath = '/api/v1/feeds/1/icon?revision=1'
   assert.equal((await ctx.request.get(`${origin}${iconPath}`)).status(), 403)
   assert.equal(await page.evaluate(async (path) => (await fetch(path)).status, iconPath), 404)
@@ -579,6 +657,12 @@ try {
   assert(authorized.includes('/api/v1/folders'))
   assert(authorized.includes('/api/v1/bootstrap?recent=10'))
   assert(authorized.some((url) => url.startsWith('/api/v1/changes?')))
+  assert.equal(await authTab.evaluate(async (path) => (await fetch(path, {
+    method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'manual',
+    referrerPolicy: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  })).status, playbackPath), 422)
+  assert(authorized.includes(playbackPath))
+  assert.deepEqual(playbackEvidence.at(-1), [origin, 'same-origin', 'same-origin', 'empty', undefined])
 
   // An authenticated app session sends a separate, write-only RSS pair.
   const pair = { username: 'rss-fixture-user-875a', password: 'rss-fixture-password-63c7' }
@@ -737,6 +821,7 @@ try {
           'off-page unread totals; bulk failure and retry, one change, independent-cache replay without off-page metadata, and star/body preservation',
           'full article: manual fallback, keyboard feed settings, explicit-open auto-load, native sanitizer, alternate body toggle',
           'media: opt-in raster decode, no publisher browser requests, variant isolation, safe attachment links',
+          'playback: real same-origin admission and local Basic gate; synthetic Blob MP3 decode and seek',
           'favicons: same-origin revision route, all three surfaces, persisted hide preference',
           'transient retry',
           'missing detail return',

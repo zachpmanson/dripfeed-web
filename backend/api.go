@@ -28,20 +28,23 @@ type endpoint func(http.ResponseWriter, *http.Request) (any, error)
 
 func newAPI(db *sql.DB, origin string, feedKey cipher.AEAD) http.Handler {
 	dial := (&net.Dialer{}).DialContext
-	// Shared by six icon loads, two article image loads and two fulltext loads.
+	// Keep the shared DNS/TCP/TLS ceiling even with playback enabled.
 	slots := make(chan struct{}, 10)
 	return apiWithMedia(db, origin, feedKey, articleFetcher(interactiveLookup, dial, origin, slots),
 		imageFetcher(interactiveLookup, dial, origin, articleRasterProfile, slots),
-		imageFetcher(interactiveLookup, dial, origin, iconRasterProfile, slots))
+		imageFetcher(interactiveLookup, dial, origin, iconRasterProfile, slots),
+		resourceFetcher(interactiveLookup, dial, playbackProfile, origin, slots))
 }
 
-func apiWithMedia(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML, fetchImage, fetchIcon fetcher) http.Handler {
+func apiWithMedia(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML, fetchImage, fetchIcon, fetchPlayback fetcher) http.Handler {
 	fulltext := fulltextService{db: db, fetch: fetchHTML, active: make(map[int64]bool)}
 	images := articleImageService{db: db, fetch: fetchImage, fulltext: &fulltext,
 		active: make(map[int64]bool), recent: make(map[int64]time.Time)}
 	icons := iconService{db: db, fetch: fetchIcon, cache: make(map[int64]iconEntry), pending: make(map[int64]chan struct{})}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/feeds/{id}/icon", icons.serve(origin))
+	playback := playbackService{db: db, fetch: fetchPlayback}
+	mux.HandleFunc("POST /api/v1/articles/{id}/playback", playback.serve(origin))
 	register := func(pattern string, status int, handle endpoint) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			result, err := handle(w, r)

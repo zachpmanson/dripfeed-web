@@ -47,7 +47,19 @@ export default defineConfig({
       '^/api/v1(?:/|$)': {
         target: 'http://127.0.0.1:8787',
         configure(proxy) {
-          proxy.on('proxyReq', (req) => req.removeHeader('Authorization'))
+          proxy.on('proxyReq', (req) => {
+            for (const name of [
+              'Authorization',
+              'Cookie',
+              'Proxy-Authorization',
+              'Remote-User',
+              'X-Forwarded-User',
+              'X-Auth-Request-User',
+              'X-Auth-Request-Email',
+            ]) {
+              req.removeHeader(name)
+            }
+          })
         },
       },
     },

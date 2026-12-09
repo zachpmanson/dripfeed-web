@@ -65,7 +65,7 @@ func TestFeedMediaFixturesAndOwnerRoutes(t *testing.T) {
 		page := fixturePage()
 		page.Body = bytes.ReplaceAll(page.Body, []byte("https://ignored.example.org/pixel"), []byte("media/river.png"))
 		return page, nil
-	}, mediaFetch, mediaFetch))
+	}, mediaFetch, mediaFetch, nil))
 	t.Cleanup(s.Close)
 	for i, file := range []string{"media-rss.xml", "media-atom.xml"} {
 		record, err := saveFeed(ctx, db, 0, feedEdit{URL: fmt.Sprintf("http://publisher.example.org/feed%d", i)})
@@ -135,7 +135,7 @@ func TestFeedMediaFixturesAndOwnerRoutes(t *testing.T) {
 		t.Fatalf("ordinary extraction requested subresources: %v", requests)
 	}
 	// Expire the per-article cooldown in the test via a different handler over the same DB.
-	cached := httptest.NewServer(apiWithMedia(db, testOrigin, nil, nil, mediaFetch, mediaFetch))
+	cached := httptest.NewServer(apiWithMedia(db, testOrigin, nil, nil, mediaFetch, mediaFetch, nil))
 	defer cached.Close()
 	extracted := call[imageResult](t, cached, "POST", "/articles/3/images", `{"fulltext":true}`, 200)
 	if len(extracted.Images) != 1 || len(requests) != start+1 || requests[start] != "http://publisher.example.org/redirected/media/river.png" || extracted.Base != plain.Base {
@@ -312,7 +312,7 @@ func TestIconRouteCoalescesAndCachesPositiveNegativeAndChecksScope(t *testing.T)
 			return fetched{}, errors.New("publisher unavailable with WWW-Authenticate")
 		}
 		return fetched{ContentType: "image/jpeg", Body: append(bytes.Clone(data), []byte("PUBLISHER-BYTES")...)}, nil
-	})
+	}, nil)
 	req := func(method, path, site, origin string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "/api/v1/feeds/"+path, nil)
 		if site == "duplicate" {
@@ -513,7 +513,7 @@ func TestIconRouteRechecksRevisionAndDoesNotCacheSaturation(t *testing.T) {
 			return fetched{}, errImageBusy
 		}
 		return fetched{ContentType: "image/png", Body: data}, nil
-	})
+	}, nil)
 	for _, tc := range []struct{ revision, status, loads int }{
 		{1, 404, 1}, {1, 404, 1}, {3, 503, 2}, {3, 200, 3}, {3, 200, 3},
 	} {

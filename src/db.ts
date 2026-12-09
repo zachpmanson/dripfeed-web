@@ -337,6 +337,19 @@ export async function dbDetailState(id: number) {
   return { checkpoint, cached: cached !== undefined }
 }
 
+export async function dbOwnsAttachment(epoch: string, id: number, attachment: string) {
+  const tx = (await getDB()).transaction(['sync', 'items', 'feeds', 'details'])
+  const checkpoint = await tx.objectStore('sync').get(checkpointKey)
+  const item =
+    !checkpoint?.restoreRequired && checkpoint?.epoch === epoch
+      ? await tx.objectStore('items').get(id)
+      : undefined
+  const feed = item && (await tx.objectStore('feeds').get(item.feedId))
+  const detail = feed && (await tx.objectStore('details').get(id))
+  await tx.done
+  return detail?.attachmentUrl === attachment
+}
+
 export interface ReaderSnapshot {
   epoch: string | undefined
   restoreRequired?: true

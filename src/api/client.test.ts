@@ -89,3 +89,86 @@ it('only types fetch transport rejection, not malformed or interrupted response 
   await expect(request('/changes')).rejects.toBeInstanceOf(SyntaxError)
   await expect(request('/changes')).rejects.toBe(bodyFailure)
 })
+
+it('posts a fixed playback request and returns only bounded canonical media', async () => {
+  const fake = vi.fn<typeof fetch>().mockResolvedValue(
+    new Response(new Uint8Array([1, 2, 3]), {
+      headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': '3' },
+    }),
+  )
+  vi.stubGlobal('fetch', fake)
+  const { fetchArticlePlayback } = await import('./native')
+  const signal = new AbortController().signal
+  const blob = await fetchArticlePlayback(32, signal)
+  expect(blob.type).toBe('audio/mpeg')
+  expect(blob.size).toBe(3)
+  expect(fake).toHaveBeenCalledWith(
+    '/api/v1/articles/32/playback',
+    expect.objectContaining({
+      method: 'POST',
+      mode: 'same-origin',
+      credentials: 'same-origin',
+      redirect: 'manual',
+      cache: 'no-store',
+      referrerPolicy: 'same-origin',
+      body: '{}',
+      signal,
+      headers: { Accept: 'audio/mpeg, video/mp4', 'Content-Type': 'application/json' },
+    }),
+  )
+})
+
+it('rejects incomplete, oversized, redirected, ranged and mislabeled playback', async () => {
+  const response = (length: string, type = 'video/mp4', status = 200) =>
+    new Response(new Uint8Array([1, 2, 3]), {
+      status,
+      headers: { 'Content-Length': length, 'Content-Type': type },
+    })
+  const fake = vi.fn<typeof fetch>()
+  for (const fixture of [
+    response('2'),
+    response('4'),
+    response(''),
+    response('16777217'),
+    response('3', 'application/octet-stream'),
+    response('3', 'video/mp4', 206),
+    Response.redirect('https://cdn.example.org/redirect'),
+  ]) {
+    fake.mockResolvedValueOnce(fixture)
+  }
+  vi.stubGlobal('fetch', fake)
+  const { requestPlayback } = await import('./client')
+  for (let i = 0; i < 7; i++) {
+    await expect(requestPlayback(32, new AbortController().signal)).rejects.toThrow()
+  }
+  for (const [path] of fake.mock.calls) expect(path).toBe('/api/v1/articles/32/playback')
+})
+
+it('shares the real API sign-in gate for playback', async () => {
+  const fake = vi.fn<typeof fetch>().mockResolvedValue(new Response('Denied', { status: 401 }))
+  vi.stubGlobal('fetch', fake)
+  const { requestPlayback, request, needsSignIn } = await import('./client')
+  await expect(requestPlayback(32, new AbortController().signal)).rejects.toMatchObject({
+    status: 401,
+  })
+  expect(needsSignIn()).toBe(true)
+  await expect(request('/folders')).rejects.toMatchObject({ status: 401 })
+  expect(fake).toHaveBeenCalledOnce()
+})
+
+it('aborts a stalled playback body without publishing a partial Blob', async () => {
+  const cancel = vi.fn()
+  let started!: () => void
+  const reading = new Promise<void>((resolve) => { started = resolve })
+  const stream = new ReadableStream<Uint8Array>({ pull: started, cancel }, { highWaterMark: 0 })
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response(stream, {
+    headers: { 'Content-Length': '9', 'Content-Type': 'audio/mpeg' },
+  })))
+  const { requestPlayback } = await import('./client')
+  const controller = new AbortController()
+  const request = requestPlayback(32, controller.signal)
+  await reading
+  controller.abort()
+  await expect(request).rejects.toMatchObject({ name: 'AbortError' })
+  expect(cancel).toHaveBeenCalledOnce()
+})

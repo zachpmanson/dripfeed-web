@@ -1,4 +1,4 @@
-import { API_PREFIX, request } from './client'
+import { API_PREFIX, request, requestPlayback } from './client'
 import type { View, ShowMode } from '../views'
 
 export interface FolderRecord {
@@ -151,6 +151,8 @@ export const fetchArticleImages = (id: number, extracted: boolean, signal: Abort
     { fulltext: extracted },
     signal,
   )
+
+export const fetchArticlePlayback = requestPlayback
 
 export function feedIconPath(id: number, revision = 0) {
   return Number.isSafeInteger(id) && id > 0 && Number.isSafeInteger(revision) && revision > 0

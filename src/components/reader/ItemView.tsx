@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useFulltext, type LoadFulltext } from './useFulltext'
 import { useArticleImages, type LoadImages } from './useArticleImages'
 import { articleLink } from '../../articleHtml'
@@ -9,6 +9,7 @@ import type { NewsItem } from '../../api/types'
 import type { ReaderActions } from '../../hooks'
 import { sanitizeArticleCss } from '../../theme'
 import ReaderHeader from './ReaderHeader'
+import { ArticlePlayback, type LoadPlayback } from './ArticlePlayback'
 import type { ArticleCssMode } from '../../theme'
 
 interface Props {
@@ -19,6 +20,8 @@ interface Props {
   loadArticle?: (id: number) => Promise<void>
   loadFulltext?: LoadFulltext
   loadImages?: LoadImages
+  loadPlayback?: LoadPlayback
+  playbackOwner?: string
   autoExtract?: boolean
   onUnavailableReturn?: () => void
   feedTitle: (feedId: number) => string
@@ -31,6 +34,17 @@ interface Props {
    *  item list to that feed. */
   onFeedClick: (feedId: number) => void
 }
+
+function subscribeConnection(listener: () => void) {
+  window.addEventListener('online', listener)
+  window.addEventListener('offline', listener)
+  return () => {
+    window.removeEventListener('online', listener)
+    window.removeEventListener('offline', listener)
+  }
+}
+
+const networkOnline = () => navigator.onLine
 
 export function ItemView({
   item,
@@ -47,6 +61,8 @@ export function ItemView({
   loadArticle,
   loadFulltext,
   loadImages,
+  loadPlayback,
+  playbackOwner,
   autoExtract = false,
   onUnavailableReturn,
 }: Props) {
@@ -82,6 +98,7 @@ export function ItemView({
   const imageBody = imageView.current?.body
   const articleBody = fulltext.body ?? item?.body ?? ''
   const attachment = articleLink(item?.attachmentUrl ?? '')
+  const online = useSyncExternalStore(subscribeConnection, networkOnline)
   const canExtract = Boolean(loadFulltext && fulltextId !== null)
   const canLoadImages = Boolean(loadImages && hasContent)
 
@@ -282,6 +299,14 @@ export function ItemView({
             </a>
           )}
         </div>
+      )}
+      {!readOnly && online && hasContent && loadPlayback && attachment.startsWith('https://') && (
+        <ArticlePlayback
+          key={JSON.stringify([playbackOwner, item.id, attachment])}
+          id={item.id}
+          attachment={attachment}
+          load={loadPlayback}
+        />
       )}
       {(readOnly || loadArticle) && !hasContent && articleId != null ? (
         detailStatus

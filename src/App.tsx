@@ -246,6 +246,8 @@ export default function App() {
               loadArticle={offline || selectedId === null ? undefined : store.actions.openArticle}
               loadFulltext={offline ? undefined : store.actions.openFulltext}
               loadImages={offline ? undefined : store.actions.openImages}
+              loadPlayback={offline ? undefined : store.actions.openPlayback}
+              playbackOwner={owner}
               autoExtract={
                 !offline &&
                 selectedId !== null &&

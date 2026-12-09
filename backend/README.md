@@ -38,7 +38,8 @@ Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated int
 | `DELETE /feeds/{id}` | Deletes the subscription and all its articles. |
 | `POST /feeds/{id}/read` | Body `{"read":true}`. Marks every unread article in the feed read atomically, preserving stars and bodies. Logs one `feed_read` change if anything changed. Returns `204` for both a real batch and a no-op. |
 | `GET /articles` | `{articles, next_before}`; descending article ID (ingestion order, not publication date). Optional `feed_id`, `folder_id` (ID or `root`), `read=true\|false`, `starred=true\|false`, `before` (exclusive), `limit` (default 50, max 100). Reuse filters and pass `next_before` as `before` until `null`. Pages are not a read snapshot across requests. |
-| `GET /articles/{id}` | Article metadata (including optional `excerpt` and `author`) plus `content`, with optional `content_base` for linkless articles and `attachment_url` for a display-only audio/video link. **All feed text, article URLs and content are untrusted.** Content may contain HTML and is only served inside JSON. Clients must sanitize before rendering HTML and decide how to handle remote resources; never inject raw content into the document. |
+| `GET /articles/{id}` | Article metadata (including optional `excerpt` and `author`) plus `content`, with optional `content_base` for linkless articles and `attachment_url` for a candidate audio/video link. **All feed text, article URLs and content are untrusted.** Content may contain HTML and is only served inside JSON. Clients must sanitize before rendering HTML and decide how to handle remote resources; never inject raw content into the document. |
+| `POST /articles/{id}/playback` | `{}` with positive same-origin evidence, no query or Range. Returns one checked, complete `audio/mpeg` or `video/mp4` object for the stored attachment. `404` missing, `422` unavailable, `503` busy. No upstream headers. |
 | `POST /articles/{id}/fulltext` | Accepts only `{}` with no query parameters. Returns cached or newly extracted `{html, base_url}` for that stored article URL. `422` means no usable prose; `503` means extraction is busy. Treat HTML as untrusted and sanitize before rendering. |
 | `POST /articles/{id}/images` | Accepts only `{"fulltext":false}` for the feed excerpt or `{"fulltext":true}` for the extracted article, no query parameters. Returns `{html,base_url,images}`; match only generated `data-dripfeed-image` indices in the untrusted HTML to the array of `{mime,data}`. Data is base64 of generated raster output. Invalid/failed images may be omitted; never render publisher `src` or `srcset`. |
 | `PATCH /articles/{id}` | Set either or both of `{"read":true,"starred":false}`; the response is article metadata. |
@@ -69,7 +70,7 @@ To rotate a publisher password, revoke the old pair upstream, then delete the su
 
 ## Caddy routing contract (future, not configured here)
 
-Serve this API on the **same HTTPS origin** as the web app. Protect both `/api` and `/api/*` (all methods, **including reads**) with the existing Caddy Basic Auth using `creds.zach` as on the Stash vhost. Do not change `/apps/*`. Preserve the full request path and `Origin` when proxying to a separately agreed loopback port (`8787` is a local default, not a deployment decision). Caddy terminates TLS and must strip downstream `Authorization` before proxying (e.g. `header_up -Authorization`); send no credential or identity headers to the backend. Set `-origin` to the exact serialized public origin, e.g. `https://feeds.example.org` without a trailing slash. There is no backend auth or CORS, so do not expose its listener or route around Basic Auth. Other local processes can access the loopback listener. If local workloads are not all trusted, use a permission-restricted Unix socket or equivalent isolation before going live.
+Serve this API on the **same HTTPS origin** as the web app. Protect the app and both `/api` and `/api/*` (all methods, **including reads**) with the existing Caddy Basic Auth using `creds.zach` as on the Stash vhost. Do not change `/apps/*`. Preserve the full request path, `Origin`, and `Sec-Fetch-*` headers when proxying to a separately agreed loopback port (`8787` is a local default, not a deployment decision). Caddy terminates TLS and must strip downstream `Authorization`, `Cookie`, and any proxy auth/identity headers before proxying (e.g. `header_up -Authorization`); do not log these. Do not cache, transform, or rewrite playback responses. Verify downstream deadlines and avoid buffering playback at the proxy. Set `-origin` to the exact serialized public origin, e.g. `https://feeds.example.org` without a trailing slash. There is no backend auth or CORS, so do not expose its listener or route around Basic Auth. Other local processes can access the loopback listener. If local workloads are not all trusted, use a permission-restricted Unix socket or equivalent isolation before going live.
 
 ## Polling and limits
 
@@ -116,9 +117,8 @@ Article media includes inline HTML `img src`, RSS and Atom enclosures, and Media
 RSS `content` (direct or inside `group`). Inline images use the article URL or,
 for new linkless items, the final feed URL; extracted images use the final page
 URL. The first supported enclosure is added if not already inline. Audio/video
-attachments are links only; there is no native playback. No SVG, GIF, original
-media downloads, `srcset`, website favicon discovery or publisher subdocuments
-are proxied. The v5 migration follows the v4 credential schema and keeps existing
+attachments keep an external fallback link. No SVG, GIF, `srcset`, website
+favicon discovery or publisher subdocuments are proxied. The v5 migration follows the v4 credential schema and keeps existing
 credentials, rows, and cached prose. It clears HTTP validators once so that the
 next scheduled poll can parse icon declarations even if the feed hasn't changed.
 Old entries are not backfilled with enclosure metadata, and old extracted prose
@@ -136,6 +136,20 @@ requests use the existing public address checks and reject the app host on all
 hops. Interactive fetches share ten connection slots held through DNS, TCP, and
 TLS setup, even if the browser stops waiting; setup is deadline-scoped.
 
+Playback requires an exact configured browser `Origin` even when Fetch Metadata
+is absent (if present, it must agree). Only the attachment already stored for
+that article can be fetched, and it is rechecked before returning bytes. Every
+hop is checked anonymous HTTPS, with no feed credentials, cookies, browser
+headers, range requests, or upstream headers relayed. Expect one complete
+MP3 (MPEG Layer III) or non-fragmented MP4 with a supported container brand,
+exact declared MIME, matching basic signatures and at most 16 MiB. The
+publisher work gets up to 6 seconds, under the 8-second API request deadline.
+There are two concurrent loads (one per article), no queue, and a global start
+budget of two with one replenished every five seconds. The reader uses a
+memory-only Blob in native controls and seeks locally; there is no partial or
+streamed playback. Signature checks do not guarantee browser codec support or
+safe decoding. The manual link remains available for excluded attachments.
+
 Before deployment, verify egress controls that prevent the service from reaching internal, platform, and operator-only destinations over either address family, including any such addresses outside private IP ranges. Monitor the DB and set a filesystem storage budget with headroom for SQLite transactions; both article history and the change log grow over time.
 
-Not included: graph, imports/migrations from legacy services, auto-discovery, manual refresh, native media playback, content refresh for known entries, retention, or multi-user support.
+Not included: graph, imports/migrations from legacy services, auto-discovery, manual refresh, large or streamed media playback, content refresh for known entries, retention, or multi-user support.

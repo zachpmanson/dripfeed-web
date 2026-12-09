@@ -6,6 +6,7 @@ import {
   loadArticle,
   loadFulltext,
   loadArticleImages,
+  loadArticlePlayback,
   mutateNative,
   onStoreChange,
   syncNative,
@@ -300,10 +301,14 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
         owner && canRequest()
           ? loadArticleImages(owner, id, extracted, signal, canRequest)
           : Promise.resolve(null),
+      openPlayback: (id: number, attachment: string, signal: AbortSignal) =>
+        owner && canPage()
+          ? loadArticlePlayback(owner, id, attachment, signal, canPage)
+          : Promise.resolve(null),
       syncNow,
       clearError: () => setError(null),
     }
-  }, [canRequest, mutate, owner, report, syncNow])
+  }, [canPage, canRequest, mutate, owner, report, syncNow])
 
   return {
     ready: owner !== undefined && (mode === 'online' || mode === 'offline'),
