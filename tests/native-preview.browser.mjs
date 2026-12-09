@@ -121,6 +121,7 @@ try {
       `UPDATE articles SET attachment_url='https://feed.invalid/episode.mp3',
         content=content || '<video src="https://feed.invalid/raw" poster="https://feed.invalid/poster"><source src="https://feed.invalid/source"><track src="https://feed.invalid/track"></video>'
         WHERE id=65;
+        UPDATE articles SET image_url='https://feed.invalid/thumbnail' WHERE id=65;
         UPDATE articles SET attachment_url='https://feed.invalid/episode.mp3' WHERE id=78;
         COMMIT;`,
     )
@@ -587,7 +588,30 @@ try {
   assert.equal(iconCalls.length, requestsWhenHidden)
   assert(iconCalls.length > 0 && iconCalls.every((url) => url === `${origin}${iconPath}`))
   assert.deepEqual(imageVariants, [false, true])
+  const thumbnailPath = '/api/v1/articles/65/thumbnail'
+  assert(!calls.some((call) => call.includes('/thumbnail')))
+  assert.equal((await ctx.request.get(`${origin}${thumbnailPath}`)).status(), 403)
+  assert.equal(await page.evaluate(async (path) => (await fetch(path)).status, thumbnailPath), 404)
+  const thumbnailCalls = []
+  await page.route(
+    (url) => url.pathname === thumbnailPath,
+    (route) => {
+      thumbnailCalls.push(route.request().url())
+      return route.fulfill({ contentType: 'image/png', body: Buffer.from(png, 'base64') })
+    },
+  )
+  await page.getByRole('button', { name: 'Settings' }).click()
+  const thumbnailSetting = page.getByRole('checkbox', { name: 'Show newspaper thumbnails (online)' })
+  assert.equal(await thumbnailSetting.isChecked(), false)
+  await thumbnailSetting.check()
+  await page.keyboard.press('Escape')
+  const thumbnail = page.locator('.newspaper-story img[src^="blob:"]')
+  await thumbnail.waitFor()
+  await page.waitForFunction(() => document.querySelector('.newspaper-story img[src^="blob:"]')?.naturalWidth === 2)
+  assert.deepEqual(thumbnailCalls, [`${origin}${thumbnailPath}`])
   await page.getByRole('radio', { name: 'List', exact: true }).click()
+  await thumbnail.waitFor({ state: 'detached' })
+  assert.equal(thumbnailCalls.length, 1)
 
   await page.getByRole('button', { name: /^Starred/ }).click()
   await page
@@ -899,6 +923,7 @@ try {
           'media: opt-in raster decode, no publisher browser requests, variant isolation, safe attachment links',
           'playback: real same-origin admission and local Basic gate; Blob MP3 and nonfragmented MP4 decode and seek',
           'favicons: same-origin revision route, all three surfaces, persisted hide preference',
+          'local newspaper thumbnail: no request before opt-in, same-origin decode, no List thumbnail',
           'instant unstar before the PATCH completes, and persisted read/star state',
           'transient retry',
           'missing detail return',
