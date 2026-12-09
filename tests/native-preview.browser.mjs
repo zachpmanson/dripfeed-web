@@ -50,12 +50,14 @@ try {
   try {
     db.exec(`INSERT INTO folders(name) VALUES ('Synthetic folder');
       INSERT INTO feeds(folder_id,url,source_title,next_poll) VALUES
-      (1,'https://feed.invalid/rss','Synthetic feed',4102444800);`)
+      (1,'https://feed.invalid/rss','Synthetic feed',4102444800),
+      (1,'https://feed.invalid/bulk','Bulk fixture feed',4102444800);`)
     const insert = db.prepare(`INSERT INTO articles
-      (feed_id,item_key,title,url,published,content,is_read,starred) VALUES (1,?,?,?,?,?,?,?)`)
+      (feed_id,item_key,title,url,published,content,is_read,starred) VALUES (?,?,?,?,?,?,?,?)`)
     db.exec('BEGIN')
     for (let i = 1; i <= 65; i += 1) {
       insert.run(
+        1,
         `entry-${i}`,
         `Synthetic article ${i}`,
         `https://feed.invalid/${i}`,
@@ -63,6 +65,18 @@ try {
         `<p>Fixture paragraph ${i}</p><img src="https://feed.invalid/remote" alt="Image caption">`,
         Number(i === 1 || (i !== 2 && i !== 65)),
         Number(i === 1),
+      )
+    }
+    for (let i = 66; i <= 78; i += 1) {
+      insert.run(
+        2,
+        `entry-${i}`,
+        `Bulk article ${i}`,
+        '',
+        1_700_000_000 + i,
+        `<p>Bulk paragraph ${i}</p>`,
+        0,
+        Number(i === 66),
       )
     }
     db.exec('COMMIT')
@@ -115,7 +129,7 @@ try {
   page.setDefaultTimeout(10_000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
-  await page.goto(origin)
+  await page.goto(origin, { timeout: 45_000 }) // cold Vite compilation on capped CI
   const reader = page.locator('article').last()
   await reader.frameLocator('iframe').getByText('Fixture paragraph 65').waitFor()
   assert.deepEqual(calls, ['GET /api/v1/bootstrap?recent=10', 'GET /api/v1/articles/65'])
@@ -137,6 +151,81 @@ try {
   await tabB.frameLocator('iframe').getByText('Fixture paragraph 64').waitFor()
   assert.deepEqual(calls.slice(beforeTwoTab), ['GET /api/v1/articles/64'])
   await tabB.close()
+
+  // A separate context has its own IndexedDB and must consume the server cursor.
+  const peerContext = await browser.newContext({ serviceWorkers: 'block' })
+  await peerContext.route('**/*', localOnly)
+  const peer = await peerContext.newPage()
+  peer.setDefaultTimeout(10_000)
+  peer.on('pageerror', (e) => errors.push(e.message))
+  const beforeBulk = calls.length
+  await peer.goto(`${origin}/?view=feed&nativeScope=2&nativeItem=78`)
+  await peer.frameLocator('iframe').getByText('Bulk paragraph 78').waitFor()
+  await peer
+    .locator('article')
+    .last()
+    .getByRole('button', { name: 'Mark read', exact: true })
+    .waitFor()
+  const bulkRow = (tab, name) => tab.getByRole('button', { name, exact: true })
+  for (const tab of [page, peer]) {
+    await bulkRow(tab, 'Bulk fixture feed 13').waitFor()
+    await bulkRow(tab, 'Synthetic folder 15').waitFor()
+    await bulkRow(tab, 'All unread 15').waitFor()
+  }
+  const bulkAction = page.getByRole('menuitem', { name: 'Mark all as read', exact: true })
+  await page.route('**/api/v1/feeds/2/read', (route) => route.fulfill({ status: 503 }), {
+    times: 1,
+  })
+  await bulkRow(page, 'Bulk fixture feed 13').click({ button: 'right' })
+  await bulkAction.click()
+  await page.getByRole('alert').filter({ hasText: 'Request failed (503).' }).waitFor()
+  assert.match(await page.locator('[data-feed-id="2"]').textContent(), /13$/)
+  await bulkAction.click()
+  await bulkRow(page, 'Bulk fixture feed').waitFor()
+  await bulkRow(page, 'Synthetic folder 2').waitFor()
+  await bulkRow(page, 'All unread 2').waitFor()
+  await bulkRow(page, 'Bulk fixture feed').click({ button: 'right' })
+  await page.getByRole('menu', { name: 'Actions for Bulk fixture feed' }).waitFor()
+  assert.equal(await bulkAction.count(), 0)
+  await page.keyboard.press('Escape')
+
+  await peer.getByRole('button', { name: /^Refresh now/ }).click()
+  await bulkRow(peer, 'All unread 2').waitFor()
+  await peer
+    .locator('article')
+    .last()
+    .getByRole('button', { name: 'Mark unread', exact: true })
+    .waitFor()
+  await peer.frameLocator('iframe').getByText('Bulk paragraph 78').waitFor()
+  const cached = await peer.evaluate(
+    () =>
+      new Promise((resolve, reject) => {
+        const open = indexedDB.open('dripfeed-native-v1')
+        open.onerror = () => reject(open.error)
+        open.onsuccess = () => {
+          const db = open.result
+          const tx = db.transaction('items')
+          const keys = tx.objectStore('items').index('by-feed').getAllKeys(2)
+          tx.onerror = () => reject(tx.error)
+          tx.oncomplete = () => {
+            db.close()
+            resolve(keys.result)
+          }
+        }
+      }),
+  )
+  assert.deepEqual(cached, [69, 70, 71, 72, 73, 74, 75, 76, 77, 78])
+  const offPage = await (await ctx.request.get(`${origin}/api/v1/articles/66`)).json()
+  assert.equal(offPage.read, true)
+  assert.equal(offPage.starred, true)
+  assert.equal(offPage.content, '<p>Bulk paragraph 66</p>')
+  const bulkReplay = await (await ctx.request.get(`${origin}/api/v1/changes?after=0`)).json()
+  assert.deepEqual(bulkReplay.changes, [
+    { seq: 1, kind: 'feed_read', id: 2, op: 'upsert', record: { id: 2, max_article_id: 78 } },
+  ])
+  assert(calls.slice(beforeBulk).includes('POST /api/v1/feeds/2/read'))
+  assert(!calls.slice(beforeBulk).some((call) => call.startsWith('GET /api/v1/articles?')))
+  await peerContext.close()
 
   // A transient failure offers Retry, while a real missing deep link can exit
   // the full-page newspaper reader and remove the unavailable item from the URL.
@@ -162,6 +251,10 @@ try {
 
   await page.getByRole('button', { name: /^Starred/ }).click()
   await page.getByRole('button', { name: 'Load more', exact: true }).click()
+  await page
+    .getByRole('list', { name: 'Items' })
+    .getByText('Synthetic article 1', { exact: true })
+    .click()
   await reader.frameLocator('iframe').getByText('Fixture paragraph 1', { exact: true }).waitFor()
   await reader.getByRole('button', { name: 'Unstar', exact: true }).click()
   await reader.getByRole('button', { name: 'Unstar', exact: true }).waitFor({ state: 'hidden' })
@@ -207,7 +300,11 @@ try {
   assert.equal(removed.status(), 204)
   await renamed.waitFor({ state: 'hidden' })
   assert.equal((await ctx.request.get(`${origin}/api/v1/articles/2`)).status(), 404)
-  assert.deepEqual(await (await ctx.request.get(`${origin}/api/v1/feeds`)).json(), [])
+  const survivingFeeds = await (await ctx.request.get(`${origin}/api/v1/feeds`)).json()
+  assert.deepEqual(
+    survivingFeeds.map((feed) => feed.id),
+    [2],
+  )
 
   assert(calls.includes('GET /api/v1/articles?starred=true&limit=50'))
   assert(calls.includes('GET /api/v1/articles?read=false&limit=50'))
@@ -256,6 +353,7 @@ try {
         browser: browser.version(),
         checks: [
           'two-tab cached detail',
+          'off-page unread totals; bulk failure and retry, one change, independent-cache replay without off-page metadata, and star/body preservation',
           'transient retry',
           'missing detail return',
           'local Basic Auth',

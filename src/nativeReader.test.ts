@@ -31,8 +31,14 @@ const bootstrap: Bootstrap = {
   feeds: [feed],
   folders: [folder],
   articles: [article(70)],
+  unread_counts: { [feed.id]: 12 },
 }
-const empty = (cursor: number): ChangePage => ({ changes: [], cursor, has_more: false })
+const empty = (cursor: number): ChangePage => ({
+  changes: [],
+  cursor,
+  has_more: false,
+  unread_counts: bootstrap.unread_counts,
+})
 const api = '/api/v1'
 
 function stubServer(
@@ -76,19 +82,18 @@ it('bootstraps a bounded snapshot, replays duplicate pages and deletes all cache
   const added = { seq: 5, id: 69, kind: 'article', op: 'upsert', record: article(69) } as const
   const server = stubServer(
     snapshotStep,
-    replayStep(4, { changes: [added], cursor: 5, has_more: true }),
+    replayStep(4, { changes: [added], cursor: 5, has_more: true, unread_counts: null }),
     replayStep(5, {
+      ...empty(6),
       changes: [added, { seq: 6, id: 70, kind: 'article', op: 'delete' }],
-      cursor: 6,
-      has_more: false,
     }),
     replayStep(6, {
+      ...empty(8),
+      unread_counts: {},
       changes: [
         { seq: 7, id: 3, kind: 'feed', op: 'delete' },
         { seq: 8, id: 1, kind: 'folder', op: 'delete' },
       ],
-      cursor: 8,
-      has_more: false,
     }),
   )
   const { syncNative } = await import('./store')
@@ -97,7 +102,7 @@ it('bootstraps a bounded snapshot, replays duplicate pages and deletes all cache
   expect(server.calls).toHaveBeenCalledTimes(1)
   expect(await dbGetReaderSnapshot()).toMatchObject({
     items: [{ id: 70, body: '', unread: true, pubDate: 1070000 }],
-    feeds: [{ title: 'Native feed' }],
+    feeds: [{ title: 'Native feed', unreadCount: 12 }],
     folders: [folder],
   })
   await syncNative()
@@ -119,8 +124,7 @@ it('rolls back both snapshot and replay when an IndexedDB row fails mid-transact
   ).rejects.toMatchObject({ name: 'DataError' })
   await expect(
     dbApplyChanges(checkpoint, {
-      cursor: 6,
-      has_more: false,
+      ...empty(6),
       changes: [
         { seq: 5, id: 70, kind: 'article', op: 'delete' },
         { seq: 6, id: NaN, kind: 'article', op: 'delete' },
@@ -130,12 +134,11 @@ it('rolls back both snapshot and replay when an IndexedDB row fails mid-transact
   expect(await dbGetReaderSnapshot()).toEqual(baseline)
   expect(await dbCheckpoint()).toEqual(checkpoint)
   const page: ChangePage = {
+    ...empty(5),
     changes: [{ seq: 5, id: 70, kind: 'article', op: 'delete' }],
-    cursor: 5,
-    has_more: false,
   }
-  expect(await dbApplyChanges(checkpoint, page)).toBe(true)
-  expect(await dbApplyChanges(checkpoint, page)).toBe(false)
+  expect(await dbApplyChanges(checkpoint, page)).toEqual({ changed: true })
+  expect(await dbApplyChanges(checkpoint, page)).toBeNull()
   expect(await dbCheckpoint()).toMatchObject({ cursor: 5 })
 })
 
@@ -163,11 +166,11 @@ it('pages older unread and starred history independently, stores detail safely, 
     replayStep(4),
     { path: '/articles/70', method: 'PATCH', body: { read: true, starred: true }, data: updated },
     replayStep(4, {
+      ...empty(5),
+      unread_counts: { [feed.id]: 11 },
       changes: [{ seq: 5, id: 70, kind: 'article', op: 'upsert', record: updated }],
-      cursor: 5,
-      has_more: false,
     }),
-    replayStep(5),
+    replayStep(5, { ...empty(5), unread_counts: { [feed.id]: 11 } }),
     { path: '/articles/70', method: 'PATCH', body: { read: false }, status: 500 },
   )
   const { syncNative, loadHistory, loadArticle, mutateNative } = await import('./store')
@@ -189,6 +192,7 @@ it('pages older unread and starred history independently, stores detail safely, 
   expect(refreshError).not.toHaveBeenCalled()
   const result = await dbGetReaderSnapshot()
   expect(result.items.map((row) => row.id)).toEqual([2, 3, 20, 70])
+  expect(result.feeds[0].unreadCount).toBe(11) // history and detail do not own the total
   expect(result.history).toEqual(
     new Map([
       ['read=false', null],
@@ -201,6 +205,169 @@ it('pages older unread and starred history independently, stores detail safely, 
     starred: true,
     body: '<p>Text <a href="https://fixture.invalid/next" target="_blank" rel="noreferrer noopener">safe</a> <a>bad</a></p>Caption',
   })
+  server.done()
+})
+
+it('replays a committed bulk write only over cached older items and recovers if refresh fails', async () => {
+  const { syncNative, mutateNative, loadArticle } = await import('./store')
+  const { dbApplyHistory, dbGetReaderSnapshot, dbCheckpoint } = await import('./db')
+  const { markFeedRead } = await import('./api/native')
+  const starred = article(70, { starred: true })
+  const path = `/feeds/${feed.id}/read`
+  const server = stubServer(
+    { ...snapshotStep, data: { ...bootstrap, articles: [starred] } },
+    { path: '/articles/70', data: { ...starred, content: '<p>A cached body</p>' } },
+    replayStep(4),
+    { path, method: 'POST', body: { read: true }, status: 204 },
+    {
+      ...replayStep(4, {
+        changes: [
+          {
+            seq: 5,
+            id: feed.id,
+            kind: 'feed_read',
+            op: 'upsert',
+            record: { id: feed.id, max_article_id: 70 },
+          },
+        ],
+        cursor: 5,
+        has_more: true,
+        unread_counts: null,
+      }),
+      beforeResponse: async () => {
+        // History in another tab may already include a post-bulk arrival.
+        expect(
+          await dbApplyHistory((await dbCheckpoint())!, '', undefined, {
+            articles: [article(71), article(20, { read: true })],
+            next_before: 20,
+          }),
+        ).toBe(true)
+      },
+    },
+    { path: '/changes?after=5&limit=200', status: 503 },
+    replayStep(5, {
+      ...empty(7),
+      changes: [
+        { seq: 6, id: 71, kind: 'article', op: 'upsert', record: article(71) },
+        { seq: 7, id: 70, kind: 'article', op: 'upsert', record: starred }, // mark unread again
+      ],
+      unread_counts: { [feed.id]: 2 },
+    }),
+  )
+  await syncNative()
+  const { epoch } = (await dbCheckpoint())!
+  await loadArticle(epoch, 70)
+  const refreshError = vi.fn()
+  await mutateNative(epoch, () => markFeedRead(feed.id), refreshError)
+  expect(refreshError).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 503 }))
+  expect(await dbCheckpoint()).toMatchObject({ cursor: 5 })
+  const intermediate = await dbGetReaderSnapshot()
+  expect(intermediate.feeds).toMatchObject([{ id: feed.id, unreadCount: 12 }])
+  expect(intermediate.history.get('')).toBe(20)
+  expect(intermediate.items).toMatchObject([
+    { id: 20, unread: false },
+    { id: 70, unread: false, starred: true, body: '<p>A cached body</p>' },
+    { id: 71, unread: true },
+  ])
+  await syncNative()
+  expect(await dbCheckpoint()).toMatchObject({ cursor: 7 })
+  expect(await dbGetReaderSnapshot()).toMatchObject({
+    feeds: [{ id: feed.id, unreadCount: 2 }],
+    items: [
+      { id: 20, unread: false },
+      { id: 70, unread: true, starred: true, body: '<p>A cached body</p>' },
+      { id: 71, unread: true },
+    ],
+  })
+  server.done()
+})
+
+it('publishes committed count-only repair during preflight even when the write fails, but not unchanged polling', async () => {
+  const repaired = replayStep(4, { ...empty(4), unread_counts: { [feed.id]: 2 } })
+  const server = stubServer(snapshotStep, repaired, repaired)
+  const { syncNative, mutateNative, onStoreChange } = await import('./store')
+  const { dbCheckpoint, dbGetReaderSnapshot } = await import('./db')
+  await syncNative()
+  const checkpoint = (await dbCheckpoint())!
+  const listener = vi.fn(() => dbGetReaderSnapshot())
+  const unsubscribe = onStoreChange(listener)
+  const error = new Error('Write failed')
+  const write = vi.fn(async () => {
+    expect(listener).toHaveBeenCalledTimes(1)
+    expect(await listener.mock.results[0].value).toMatchObject({ feeds: [{ unreadCount: 2 }] })
+    throw error
+  })
+  await expect(mutateNative(checkpoint.epoch, write, vi.fn())).rejects.toBe(error)
+  expect(await dbCheckpoint()).toEqual(checkpoint)
+  await syncNative()
+  expect(listener).toHaveBeenCalledTimes(1)
+  unsubscribe()
+  server.done()
+})
+
+it.each(['advanced', 'replaced'] as const)(
+  'does not publish or apply a stale count-only page after a checkpoint was %s',
+  async (race) => {
+    const { syncNative, onStoreChange } = await import('./store')
+    const { dbApplyChanges, dbBootstrap, dbCheckpoint, dbGetReaderSnapshot } = await import('./db')
+    const totals = { [feed.id]: 9 }
+    const fresh = { ...empty(5), unread_counts: totals }
+    const server = stubServer(
+      snapshotStep,
+      {
+        ...replayStep(4, { ...empty(4), unread_counts: {} }),
+        beforeResponse: async () => {
+          const checkpoint = (await dbCheckpoint())!
+          if (race === 'advanced') {
+            expect(
+              await dbApplyChanges(checkpoint, {
+                ...fresh,
+                changes: [
+                  {
+                    seq: 5,
+                    id: 70,
+                    kind: 'article',
+                    op: 'upsert',
+                    record: article(70, { read: true }),
+                  },
+                ],
+              }),
+            ).toEqual({ changed: true })
+          } else {
+            expect(await dbBootstrap(checkpoint, { ...bootstrap, unread_counts: totals })).toBe(
+              true,
+            )
+          }
+        },
+      },
+      race === 'advanced' ? replayStep(5, fresh) : replayStep(4, { ...fresh, cursor: 4 }),
+    )
+    await syncNative()
+    const listener = vi.fn()
+    const unsubscribe = onStoreChange(listener)
+    await syncNative()
+    expect(listener).not.toHaveBeenCalled()
+    expect(await dbGetReaderSnapshot()).toMatchObject({ feeds: [{ unreadCount: 9 }] })
+    unsubscribe()
+    server.done()
+  },
+)
+
+it('rejects older API responses without changing the native cache', async () => {
+  const server = stubServer(
+    { ...snapshotStep, data: { ...bootstrap, unread_counts: undefined } },
+    snapshotStep,
+    { ...replayStep(4), data: { cursor: 4, changes: [], has_more: false } },
+  )
+  const { syncNative } = await import('./store')
+  const { dbCheckpoint, dbGetReaderSnapshot } = await import('./db')
+  await expect(syncNative()).rejects.toThrow('Update the native API and web preview together.')
+  expect(await dbCheckpoint()).toBeUndefined()
+  await syncNative()
+  const checkpoint = await dbCheckpoint()
+  await expect(syncNative()).rejects.toThrow('Update the native API and web preview together.')
+  expect(await dbCheckpoint()).toEqual(checkpoint)
+  expect(await dbGetReaderSnapshot()).toMatchObject({ feeds: [{ unreadCount: 12 }] })
   server.done()
 })
 
@@ -262,13 +429,12 @@ it.each(['replay', 'replay twice', 'paged', 'rebuilt'] as const)(
       const seq = from.cursor + 1
       expect(
         await dbApplyChanges(from, {
+          ...empty(seq),
           changes: [
             { seq, id: 70, kind: 'article', op: 'upsert', record: article(70, { read: true }) },
           ],
-          cursor: seq,
-          has_more: false,
         }),
-      ).toBe(true)
+      ).toEqual({ changed: true })
     }
     const path = '/articles?limit=50&before=60'
     const retry = race === 'replay' || race === 'replay twice'
@@ -356,19 +522,18 @@ it('keeps only a bounded set of opened bodies off the metadata store and clears 
   expect((await disk.getAll('items')).every((row) => !row.body && !row.contentLoaded)).toBe(true)
   expect(
     await dbApplyChanges(checkpoint, {
+      ...empty(5),
       changes: [{ seq: 5, id: 1, kind: 'article', op: 'delete' }],
-      cursor: 5,
-      has_more: false,
     }),
-  ).toBe(true)
+  ).toEqual({ changed: true })
   expect(await disk.get('details', 1)).toBeUndefined()
   expect(
     await dbApplyChanges((await dbCheckpoint())!, {
+      ...empty(6),
+      unread_counts: {},
       changes: [{ seq: 6, id: feed.id, kind: 'feed', op: 'delete' }],
-      cursor: 6,
-      has_more: false,
     }),
-  ).toBe(true)
+  ).toEqual({ changed: true })
   expect(await disk.count('details')).toBe(0)
   disk.close()
 })

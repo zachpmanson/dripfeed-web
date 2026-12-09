@@ -60,11 +60,17 @@ type change struct {
 	Record json.RawMessage `json:"record,omitempty"`
 }
 
+type feedRead struct {
+	ID           int64 `json:"id"`
+	MaxArticleID int64 `json:"max_article_id"`
+}
+
 type snapshot struct {
-	Cursor   int64     `json:"cursor"`
-	Folders  []folder  `json:"folders"`
-	Feeds    []feed    `json:"feeds"`
-	Articles []article `json:"articles"`
+	Cursor       int64           `json:"cursor"`
+	Folders      []folder        `json:"folders"`
+	Feeds        []feed          `json:"feeds"`
+	Articles     []article       `json:"articles"`
+	UnreadCounts map[int64]int64 `json:"unread_counts"`
 }
 
 const schema = `
@@ -113,6 +119,24 @@ CREATE TABLE changes (
 PRAGMA user_version = 1;
 `
 
+// Apply once, in the same transaction as the schema version update. Article
+// ownership is immutable; polling only inserts, and readers only update flags.
+const unreadTotalsMigration = `
+ALTER TABLE feeds ADD COLUMN unread_count INTEGER NOT NULL DEFAULT 0 CHECK (unread_count >= 0);
+UPDATE feeds SET unread_count = (SELECT count(*) FROM articles WHERE feed_id = feeds.id AND is_read = 0);
+CREATE TRIGGER articles_unread_insert AFTER INSERT ON articles WHEN NEW.is_read = 0 BEGIN
+ UPDATE feeds SET unread_count = unread_count + 1 WHERE id = NEW.feed_id;
+END;
+CREATE TRIGGER articles_unread_update AFTER UPDATE OF is_read ON articles
+WHEN (OLD.is_read = 0) != (NEW.is_read = 0) BEGIN
+ UPDATE feeds SET unread_count = unread_count + CASE WHEN NEW.is_read = 0 THEN 1 ELSE -1 END WHERE id = NEW.feed_id;
+END;
+CREATE TRIGGER articles_unread_delete AFTER DELETE ON articles WHEN OLD.is_read = 0 BEGIN
+ UPDATE feeds SET unread_count = unread_count - 1 WHERE id = OLD.feed_id;
+END;
+PRAGMA user_version = 2;
+`
+
 func openDB(path string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -139,9 +163,14 @@ func openDB(path string) (*sql.DB, error) {
 		}
 		switch version {
 		case 0:
-			_, err := tx.Exec(schema)
-			return err
+			if _, err := tx.Exec(schema); err != nil {
+				return err
+			}
+			fallthrough
 		case 1:
+			_, err := tx.Exec(unreadTotalsMigration)
+			return err
+		case 2:
 			return nil
 		default:
 			return fmt.Errorf("unsupported database version %d", version)
@@ -364,6 +393,46 @@ WHERE id=? RETURNING id,feed_id,title,url,published,is_read,starred`, read, star
 	return
 }
 
+func markFeedRead(ctx context.Context, db *sql.DB, id int64) error {
+	return transact(ctx, db, func(tx *sql.Tx) error {
+		var unread int64
+		if err := found(tx.QueryRowContext(ctx, `SELECT unread_count FROM feeds WHERE id=?`, id).Scan(&unread)); err != nil {
+			return err
+		}
+		if unread == 0 {
+			return nil
+		}
+		batch := feedRead{ID: id}
+		// Bound replay to articles that existed at this point in the log.
+		if err := tx.QueryRowContext(ctx, `SELECT max(id) FROM articles WHERE feed_id=?`, id).Scan(&batch.MaxArticleID); err != nil {
+			return err
+		}
+		// Restrict the scan to this feed; the global read index can otherwise
+		// scan unread articles from every subscription.
+		if _, err := tx.ExecContext(ctx, `UPDATE articles INDEXED BY articles_feed SET is_read=1 WHERE feed_id=? AND is_read=0`, id); err != nil {
+			return err
+		}
+		return logChange(ctx, tx, "feed_read", id, batch)
+	})
+}
+
+func unreadCounts(ctx context.Context, tx *sql.Tx) (map[int64]int64, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT id,unread_count FROM feeds WHERE unread_count>0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := make(map[int64]int64)
+	for rows.Next() {
+		var id, count int64
+		if err := rows.Scan(&id, &count); err != nil {
+			return nil, err
+		}
+		counts[id] = count
+	}
+	return counts, rows.Err()
+}
+
 type historyFilter struct {
 	Before, FeedID, FolderID int64
 	Root                     bool
@@ -426,12 +495,13 @@ func bootstrap(ctx context.Context, db *sql.DB, recent int) (s snapshot, err err
 			}
 			s.Articles = append(s.Articles, items...)
 		}
-		return nil
+		s.UnreadCounts, err = unreadCounts(ctx, tx)
+		return err
 	})
 	return
 }
 
-func changes(ctx context.Context, db *sql.DB, after int64, limit int) (items []change, err error) {
+func changes(ctx context.Context, db *sql.DB, after int64, limit int) (p changePage, err error) {
 	err = transact(ctx, db, func(tx *sql.Tx) error {
 		var latest int64
 		if err := tx.QueryRowContext(ctx, `SELECT coalesce(max(seq),0) FROM changes`).Scan(&latest); err != nil {
@@ -440,14 +510,31 @@ func changes(ctx context.Context, db *sql.DB, after int64, limit int) (items []c
 		if after > latest {
 			return conflict("cursor is ahead of the server; bootstrap again")
 		}
-		items, err = collect(ctx, tx, `SELECT seq,kind,entity_id,op,record FROM changes WHERE seq>? ORDER BY seq LIMIT ?`,
+		p.Changes, err = collect(ctx, tx, `SELECT seq,kind,entity_id,op,record FROM changes WHERE seq>? ORDER BY seq LIMIT ?`,
 			func(row scanner) (c change, err error) {
 				var record []byte
 				err = row.Scan(&c.Seq, &c.Kind, &c.ID, &c.Op, &record)
 				c.Record = record
 				return
-			}, after, limit)
-		return err
+			}, after, limit+1)
+		if err != nil {
+			return err
+		}
+		p.HasMore = len(p.Changes) > limit
+		if p.HasMore {
+			p.Changes = p.Changes[:limit]
+		} else {
+			// Only a caught-up page and the totals describe the same snapshot.
+			p.UnreadCounts, err = unreadCounts(ctx, tx)
+			if err != nil {
+				return err
+			}
+		}
+		p.Cursor = after
+		if n := len(p.Changes); n > 0 {
+			p.Cursor = p.Changes[n-1].Seq
+		}
+		return nil
 	})
 	return
 }

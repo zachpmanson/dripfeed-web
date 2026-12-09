@@ -37,7 +37,7 @@ export default function FeedRow({
           <span className="feed-name truncate">{feed.title}</span>
         </span>
         {n > 0 && (
-          <span className="count" title="Loaded unread articles">
+          <span className="count" title="Unread articles">
             {n}
           </span>
         )}

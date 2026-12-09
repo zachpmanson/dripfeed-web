@@ -15,7 +15,10 @@ and a feed whose poll is disabled for the test, and blocks non-fixture browser
 traffic. It checks bounded startup, shared IndexedDB detail across two tabs with
 one detail GET, transient Retry, terminal 404 return/URL clearing, older
 unread/starred paging, read/star persistence, folder creation, feed
-rename/reload/delete and cascade. A simulated 401 exercises the app's sign-in
+rename/reload/delete and cascade. It also checks unread sidebar totals before
+paging, the feed-wide read action's failure/retry behavior, and single-event
+replay in an independent browser context without caching off-page articles.
+A simulated 401 exercises the app's sign-in
 gate. Separately, a loopback-only fixture sends an actual HTTP Basic challenge
 and verifies navigation and app reload using browser-supplied synthetic
 credentials in a fresh context. It does not exercise the manual browser prompt,

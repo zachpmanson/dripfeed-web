@@ -118,11 +118,13 @@ func TestPersistentReaderAndSync(t *testing.T) {
 	}
 	snap := call[snapshot](t, s, "GET", "/bootstrap?recent=1", "", 200)
 	if snap.Cursor == 0 || len(snap.Folders) != 1 || len(snap.Feeds) != 2 || len(snap.Articles) != 2 ||
-		snap.Articles[0].Title != "Newest" || snap.Articles[1].URL != "https://news.example.org/relative" || snap.Feeds[0].SourceTitle != "News" {
+		snap.Articles[0].Title != "Newest" || snap.Articles[1].URL != "https://news.example.org/relative" || snap.Feeds[0].SourceTitle != "News" ||
+		snap.UnreadCounts[feed1.ID] != 2 || snap.UnreadCounts[feed2.ID] != 1 {
 		t.Fatalf("bootstrap: %+v", snap)
 	}
 	initial := call[changePage](t, s, "GET", fmt.Sprintf("/changes?after=%d", snap.Cursor), "", 200)
-	if len(initial.Changes) != 0 || initial.Cursor != snap.Cursor || initial.HasMore {
+	if len(initial.Changes) != 0 || initial.Cursor != snap.Cursor || initial.HasMore ||
+		initial.UnreadCounts[feed1.ID] != 2 || initial.UnreadCounts[feed2.ID] != 1 {
 		t.Fatalf("snapshot cursor not current: %+v", initial)
 	}
 	call[any](t, s, "GET", fmt.Sprintf("/changes?after=%d", snap.Cursor+1), "", 409)
@@ -156,6 +158,10 @@ func TestPersistentReaderAndSync(t *testing.T) {
 	if len(h2.Articles) != 1 || h2.NextBefore != nil || h2.Articles[0].Title != "Older" || h2.Articles[0].Published == nil {
 		t.Fatalf("second history page: %+v", h2)
 	}
+	repolled := call[snapshot](t, s, "GET", "/bootstrap?recent=0", "", 200)
+	if repolled.UnreadCounts[feed1.ID] != 2 || repolled.UnreadCounts[feed2.ID] != 1 {
+		t.Fatalf("duplicate poll items must not change totals: %+v", repolled)
+	}
 	filtered := call[articlePage](t, s, "GET", "/articles?read=false&starred=true", "", 200)
 	if len(filtered.Articles) != 1 || filtered.Articles[0].ID != detail.ID {
 		t.Fatalf("read/star filters: %+v", filtered)
@@ -180,7 +186,7 @@ func TestPersistentReaderAndSync(t *testing.T) {
 	cursor := snap.Cursor
 	for range 10 {
 		page := call[changePage](t, s, "GET", fmt.Sprintf("/changes?after=%d&limit=2", cursor), "", 200)
-		if len(page.Changes) > 2 {
+		if len(page.Changes) > 2 || (page.HasMore && page.UnreadCounts != nil) {
 			t.Fatalf("unbounded changes: %+v", page)
 		}
 		for _, c := range page.Changes {
@@ -194,6 +200,9 @@ func TestPersistentReaderAndSync(t *testing.T) {
 			t.Fatalf("invalid page cursor: %+v", page)
 		}
 		if !page.HasMore {
+			if len(page.UnreadCounts) != 1 || page.UnreadCounts[feed2.ID] != 1 {
+				t.Fatalf("feed cascade must not change surviving totals: %+v", page)
+			}
 			break
 		}
 	}
@@ -203,8 +212,104 @@ func TestPersistentReaderAndSync(t *testing.T) {
 		t.Fatalf("changes after bootstrap: %+v", got)
 	}
 	final := call[snapshot](t, s, "GET", "/bootstrap?recent=0", "", 200)
-	if final.Cursor != cursor || len(final.Articles) != 0 || len(final.Folders) != 0 || len(final.Feeds) != 1 {
+	if final.Cursor != cursor || len(final.Articles) != 0 || len(final.Folders) != 0 || len(final.Feeds) != 1 ||
+		len(final.UnreadCounts) != 1 || final.UnreadCounts[feed2.ID] != 1 {
 		t.Fatalf("final snapshot: %+v", final)
+	}
+}
+
+func TestMarkFeedReadAndUnreadSync(t *testing.T) {
+	db := dbForTest(t, filepath.Join(t.TempDir(), "reader.sqlite"))
+	s := apiForTest(t, db)
+	f := call[feed](t, s, "POST", "/feeds", fmt.Sprintf(`{"url":%q}`, rssURL), 201)
+	other := call[feed](t, s, "POST", "/feeds", fmt.Sprintf(`{"url":%q}`, atomURL), 201)
+	empty := call[feed](t, s, "POST", "/feeds", `{"url":"https://empty.example.org/rss"}`, 201)
+	// More unread articles than one Web history page. Article 1 is an off-page
+	// star; article 56 is already read; article 57 belongs to another feed.
+	if _, err := db.Exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<57)
+INSERT INTO articles(feed_id,item_key,title,url,content,is_read,starred)
+SELECT CASE WHEN i=57 THEN ? ELSE ? END, i, 'Entry '||i, '', 'fixture', i=56, i=1 FROM n`, other.ID, f.ID); err != nil {
+		t.Fatal(err)
+	}
+	snap := call[snapshot](t, s, "GET", "/bootstrap?recent=1", "", 200)
+	if len(snap.Articles) != 2 || snap.UnreadCounts[f.ID] != 55 || snap.UnreadCounts[other.ID] != 1 {
+		t.Fatalf("bounded snapshot and totals: %+v", snap)
+	}
+	path := fmt.Sprintf("/feeds/%d/read", f.ID)
+	const body = `{"read":true}`
+	for _, headers := range []map[string]string{
+		{"Origin": "https://other.example.org"},
+		{"Origin": testOrigin, "Sec-Fetch-Site": "cross-site"},
+	} {
+		r := httptest.NewRequest("POST", "/api/v1"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		for k, v := range headers {
+			r.Header.Set(k, v)
+		}
+		w := httptest.NewRecorder()
+		newAPI(db, testOrigin).ServeHTTP(w, r)
+		if w.Code != 403 {
+			t.Fatalf("untrusted request: %d %s", w.Code, w.Body)
+		}
+	}
+	call[any](t, s, "POST", path, `{"read":false}`, 400)
+	call[any](t, s, "POST", "/feeds/099/read", body, 400)
+	call[any](t, s, "POST", "/feeds/99/read", body, 404)
+	if _, err := db.Exec(`CREATE TRIGGER break_bulk_log BEFORE INSERT ON changes WHEN NEW.kind='feed_read'
+BEGIN SELECT RAISE(ABORT, 'broken log'); END`); err != nil {
+		t.Fatal(err)
+	}
+	call[any](t, s, "POST", path, body, 500)
+	from := func(cursor int64) string { return fmt.Sprintf("/changes?after=%d&limit=50", cursor) }
+	page := call[changePage](t, s, "GET", from(snap.Cursor), "", 200)
+	if len(page.Changes) != 0 || page.UnreadCounts[f.ID] != 55 || page.Cursor != snap.Cursor {
+		t.Fatalf("failed writes must leave state and cursor unchanged: %+v", page)
+	}
+	if a := call[articleDetail](t, s, "GET", "/articles/1", "", 200); a.Read {
+		t.Fatalf("failed batch left an article marked read: %+v", a)
+	}
+	if _, err := db.Exec(`DROP TRIGGER break_bulk_log`); err != nil {
+		t.Fatal(err)
+	}
+	call[any](t, s, "POST", path, body, 204)
+	call[any](t, s, "POST", path, body, 204)                                    // already read: no additional changes
+	call[any](t, s, "POST", fmt.Sprintf("/feeds/%d/read", empty.ID), body, 204) // no articles
+	page = call[changePage](t, s, "GET", from(snap.Cursor), "", 200)
+	if page.HasMore || len(page.Changes) != 1 || page.Cursor != snap.Cursor+1 ||
+		len(page.UnreadCounts) != 1 || page.UnreadCounts[other.ID] != 1 {
+		t.Fatalf("expected exactly one change and replacement totals: %+v", page)
+	}
+	c := page.Changes[0]
+	var batch feedRead
+	if err := json.Unmarshal(c.Record, &batch); err != nil || c.Seq != page.Cursor || c.Kind != "feed_read" || c.Op != "upsert" ||
+		c.ID != f.ID || batch.ID != f.ID || batch.MaxArticleID != 56 || len(c.Record) != len(fmt.Sprintf(`{"id":%d,"max_article_id":56}`, f.ID)) {
+		t.Fatalf("expected a compact event bounded by the newest feed article, even if it was already read: %+v, decoded %+v, err %v", c, batch, err)
+	}
+	if idle := call[changePage](t, s, "GET", from(page.Cursor), "", 200); idle.Cursor != page.Cursor ||
+		len(idle.Changes) != 0 || len(idle.UnreadCounts) != 1 || idle.UnreadCounts[other.ID] != 1 {
+		t.Fatalf("expected no advance and exact idle totals after no-op batches: %+v", idle)
+	}
+	if got := call[articleDetail](t, s, "GET", "/articles/1", "", 200); !got.Read || !got.Starred || got.Content != "fixture" {
+		t.Fatalf("old detail must be read but otherwise intact: %+v", got)
+	}
+	if unread := call[articlePage](t, s, "GET", fmt.Sprintf("/articles?read=false&feed_id=%d", f.ID), "", 200); len(unread.Articles) != 0 {
+		t.Fatalf("unread history after bulk read: %+v", unread)
+	}
+	// Later PATCHes change only the requested flag and totals follow read, not star.
+	call[article](t, s, "PATCH", "/articles/1", `{"read":false}`, 200)
+	if a := call[article](t, s, "PATCH", "/articles/1", `{"starred":false}`, 200); a.Read || a.Starred {
+		t.Fatalf("subsequent PATCH: %+v", a)
+	}
+	got := call[changePage](t, s, "GET", from(page.Cursor), "", 200)
+	if got.UnreadCounts[f.ID] != 1 || got.UnreadCounts[other.ID] != 1 || len(got.Changes) != 2 {
+		t.Fatalf("totals after later read/star writes: %+v", got)
+	}
+	for i, c := range got.Changes {
+		var a article
+		if err := json.Unmarshal(c.Record, &a); err != nil || c.Kind != "article" || c.Op != "upsert" ||
+			c.Seq != page.Cursor+int64(i)+1 || a.ID != 1 || a.Read || a.Starred != (i == 0) {
+			t.Fatalf("expected ordinary ordered article change after batch: %+v, decoded %+v, err %v", c, a, err)
+		}
 	}
 }
 

@@ -3,11 +3,16 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { FeedContextMenu } from './FeedContextMenu'
-import { deleteFeed, moveFeed, renameFeed } from '../../api/native'
+import { deleteFeed, markFeedRead, moveFeed, renameFeed } from '../../api/native'
 import { copyText } from '../../utils'
 import type { NewsFeed } from '../../api/types'
 
-vi.mock('../../api/native', () => ({ deleteFeed: vi.fn(), moveFeed: vi.fn(), renameFeed: vi.fn() }))
+vi.mock('../../api/native', () => ({
+  deleteFeed: vi.fn(),
+  markFeedRead: vi.fn(),
+  moveFeed: vi.fn(),
+  renameFeed: vi.fn(),
+}))
 vi.mock('../../utils', () => ({ copyText: vi.fn() }))
 const feed = {
   id: 42,
@@ -77,6 +82,22 @@ function pending() {
   })
   return { promise, resolve, reject }
 }
+
+it('marks the feed read once while busy and permits retry after a failed write', async () => {
+  const write = pending()
+  vi.mocked(markFeedRead).mockReturnValueOnce(write.promise).mockResolvedValue(undefined)
+  await open()
+  await click(item('Mark all as read'))
+  await click(item('Mark all as read'))
+  expect(markFeedRead).toHaveBeenCalledExactlyOnceWith(feed.id)
+  await act(async () => write.reject(new Error('Read failed')))
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Read failed')
+  expect(changed).not.toHaveBeenCalled()
+  await click(item('Mark all as read'))
+  expect(markFeedRead).toHaveBeenCalledTimes(2)
+  expect(changed).toHaveBeenCalledOnce()
+  expect(item('Mark all as read')).toBeUndefined()
+})
 
 it('preserves native rename validation, delete cancellation, API payloads and visible retry errors', async () => {
   const prompt = vi

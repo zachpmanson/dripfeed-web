@@ -150,7 +150,7 @@ export function Sidebar({
           onClick={() => onSelect({ kind: 'allUnread' })}
         >
           <span>All unread</span>
-          <span className="count" title="Loaded unread articles">
+          <span className="count" title="Unread articles">
             {totalUnread}
           </span>
         </button>

@@ -32,6 +32,7 @@ export type Change = { seq: number; id: number } & (
   | { op: 'upsert'; kind: 'folder'; record: FolderRecord }
   | { op: 'upsert'; kind: 'feed'; record: FeedRecord }
   | { op: 'upsert'; kind: 'article'; record: ArticleRecord }
+  | { op: 'upsert'; kind: 'feed_read'; record: { id: number; max_article_id: number } }
 )
 
 export interface Bootstrap {
@@ -39,12 +40,14 @@ export interface Bootstrap {
   folders: FolderRecord[]
   feeds: FeedRecord[]
   articles: ArticleRecord[]
+  unread_counts: Record<number, number>
 }
 
 export interface ChangePage {
   changes: Change[]
   cursor: number
   has_more: boolean
+  unread_counts: Record<number, number> | null
 }
 
 export const fetchBootstrap = () => request<Bootstrap>('/bootstrap?recent=10')
@@ -84,6 +87,8 @@ export const renameFeed = (id: number, title: string) =>
 export const moveFeed = (id: number, folderId: number | null) =>
   request<FeedRecord>(`/feeds/${id}`, 'PATCH', { folder_id: folderId })
 export const deleteFeed = (id: number) => request<void>(`/feeds/${id}`, 'DELETE')
+export const markFeedRead = (id: number) =>
+  request<void>(`/feeds/${id}/read`, 'POST', { read: true })
 export const createFolder = (name: string) => request<FolderRecord>('/folders', 'POST', { name })
 export const renameFolder = (id: number, name: string) =>
   request<FolderRecord>(`/folders/${id}`, 'PATCH', { name })

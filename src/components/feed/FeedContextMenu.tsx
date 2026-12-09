@@ -3,7 +3,7 @@ import { ContextMenu } from '@base-ui/react/context-menu'
 import { IconExternalLink, IconCheck } from '@tabler/icons-react'
 import type { NewsFeed, NewsFolder } from '../../api/types'
 import type { RunMutation } from '../../store'
-import { deleteFeed, moveFeed, renameFeed } from '../../api/native'
+import { deleteFeed, markFeedRead, moveFeed, renameFeed } from '../../api/native'
 import { copyText } from '../../utils'
 
 export interface FeedMenuOptions {
@@ -162,6 +162,16 @@ function FeedMenuItems({
   }
   return (
     <>
+      {feed.unreadCount > 0 && (
+        <ContextMenu.Item
+          className="ctx-item"
+          disabled={busy}
+          closeOnClick={false}
+          onClick={() => void run(() => markFeedRead(feed.id))}
+        >
+          Mark all as read
+        </ContextMenu.Item>
+      )}
       <ContextMenu.SubmenuRoot>
         <ContextMenu.SubmenuTrigger className="ctx-item" disabled={busy}>
           Move to folder…

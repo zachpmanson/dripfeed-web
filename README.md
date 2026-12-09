@@ -36,6 +36,13 @@ not collect or store a password. If a fetch receives 401, use **Sign in** to
 open the protected API URL as a browser navigation, then reload the reader.
 There is no app-level sign-out; browser-managed Basic Auth is outside the app.
 
+Roll out the API and web bundle as a pair on the preview origin. Close any open
+preview tabs, back up the stopped API's SQLite file, then start the new API so it
+can backfill unread totals before serving the new bundle. Reopen with the new
+bundle; clear only the preview's `dripfeed-native-v1` IndexedDB if an old bundle
+may already have skipped a bulk-read change. The new bundle requires the API's
+unread totals. Older bundles do not replay bulk reads and are not supported.
+
 ## Reader behavior and limits
 
 - Use the list or newspaper, newest or rarity sort, feed/folder views and the
@@ -43,7 +50,8 @@ There is no app-level sign-out; browser-managed Basic Auth is outside the app.
   items per feed, so it may refine as more history is loaded.
 - Bootstrap loads at most ten recent metadata rows per subscription. **Load more**
   requests one bounded page from the current scope (including older unread and
-  starred articles); sidebar counts describe loaded articles, not server totals.
+  starred articles). Sidebar counts include unread articles in all stored history,
+  whether cached or not, as of the last caught-up sync.
   Article bodies are fetched on open, trimmed to bounded sanitized prose, and
   rendered in the isolated reader frame. The detail cache keeps up to 24 bodies;
   an evicted body is fetched again when opened. Newspaper cards show headlines
@@ -51,13 +59,14 @@ There is no app-level sign-out; browser-managed Basic Auth is outside the app.
   safe outbound links are available. Close any tabs running the earlier preview
   before upgrading its local cache; older cached bodies will be fetched again.
 - Read/unread and star/unstar are explicit server writes. The mirror is updated
-  from the change log after confirmation; manual Refresh and background sync
-  check for remote updates. Refresh does not force a feed poll. A new tab needs
+  from the change log after confirmation. **Mark all as read** in a feed's menu
+  marks its entire stored history read without fetching older entries or changing
+  stars. Manual Refresh and background sync check for remote updates. Refresh does not force a feed poll. A new tab needs
   a successful API check before showing cached data.
 - Add/rename/move/delete subscriptions, and create/rename/delete empty folders.
   Feed polling is asynchronous. A failed poll is shown in the feed row tooltip.
   Full-text extraction, per-feed credentials, favicons from the server, manual
-  feed polling and mark-all-read are not available in this preview.
+  feed polling and folder-wide or global mark-all-read are not available in this preview.
 - IndexedDB `dripfeed-native-v1` and native URL item/scope IDs are separate from
   the old reader. A cursor-ahead 409 still atomically reboots the native cache
   when the mismatch is detectable. **Close all preview tabs before switching,

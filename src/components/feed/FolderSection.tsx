@@ -48,7 +48,7 @@ export default function FolderSection({
           >
             <span className="folder-name min-w-0 flex-1 truncate">{folder.name}</span>
             {unread > 0 && (
-              <span className="count" title="Loaded unread articles">
+              <span className="count" title="Unread articles">
                 {unread}
               </span>
             )}

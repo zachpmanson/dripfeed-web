@@ -110,6 +110,20 @@ func newAPI(db *sql.DB, origin string) http.Handler {
 	register("POST /api/v1/feeds", 201, feedWrite)
 	register("PATCH /api/v1/feeds/{id}", 200, feedWrite)
 	register("DELETE /api/v1/feeds/{id}", 204, remove(db, deleteFeed))
+	register("POST /api/v1/feeds/{id}/read", 204, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		id, err := optionalPathID(r)
+		if err != nil {
+			return nil, err
+		}
+		var read bool
+		if _, err := readObject(w, r, map[string]any{"read": &read}); err != nil {
+			return nil, err
+		}
+		if !read {
+			return nil, invalid("read must be true")
+		}
+		return nil, markFeedRead(r.Context(), db, id)
+	})
 
 	register("GET /api/v1/articles", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		f, err := parseHistory(r)
@@ -169,18 +183,7 @@ func newAPI(db *sql.DB, origin string) http.Handler {
 		if err != nil {
 			return nil, err
 		}
-		items, err := changes(r.Context(), db, after, int(limit)+1)
-		if err != nil {
-			return nil, err
-		}
-		p := changePage{Cursor: after, Changes: items, HasMore: len(items) > int(limit)}
-		if p.HasMore {
-			p.Changes = items[:limit]
-		}
-		if n := len(p.Changes); n > 0 {
-			p.Cursor = p.Changes[n-1].Seq
-		}
-		return p, nil
+		return changes(r.Context(), db, after, int(limit))
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -208,9 +211,10 @@ type articlePage struct {
 }
 
 type changePage struct {
-	Changes []change `json:"changes"`
-	Cursor  int64    `json:"cursor"`
-	HasMore bool     `json:"has_more"`
+	Changes      []change        `json:"changes"`
+	Cursor       int64           `json:"cursor"`
+	HasMore      bool            `json:"has_more"`
+	UnreadCounts map[int64]int64 `json:"unread_counts"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

@@ -30,6 +30,7 @@ const server = await createServer({
                 'createFeed',
                 'createFolder',
                 'deleteFeed',
+                'markFeedRead',
                 'moveFeed',
                 'renameFeed',
                 'renameFolder',
@@ -45,7 +46,7 @@ const server = await createServer({
       },
     },
   ],
-  server: { host: '127.0.0.1', port: 0 },
+  server: { host: '127.0.0.1', port: 0, strictPort: false },
 })
 let browser
 try {
@@ -99,7 +100,7 @@ try {
   await assertFocus('[role="menuitem"]')
   assert.equal(
     await page.evaluate(() => document.activeElement.textContent.trim()),
-    'Move to folder…',
+    'Mark all as read',
   )
   await page.keyboard.press('End')
   assert.equal(

@@ -60,8 +60,9 @@ async function replay() {
       }
       continue
     }
-    if (!(await dbApplyChanges(checkpoint, page))) continue
-    if (page.cursor !== checkpoint.cursor) publish()
+    const applied = await dbApplyChanges(checkpoint, page)
+    if (!applied) continue
+    if (applied.changed) publish()
     if (!page.has_more) return
   }
 }

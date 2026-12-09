@@ -100,12 +100,12 @@ function readerItem(record: ArticleRecord): NewsItem {
   }
 }
 
-const readerFeed = (record: FeedRecord): NewsFeed => ({
+const readerFeed = (record: FeedRecord, unreadCount: number): NewsFeed => ({
   id: record.id,
   url: record.url,
   title: record.title || record.source_title || record.url,
   folderId: record.folder_id,
-  unreadCount: 0,
+  unreadCount,
   pollError: record.poll_error,
 })
 
@@ -113,7 +113,16 @@ export async function dbCheckpoint() {
   return (await getDB()).get('sync', checkpointKey)
 }
 
+function requireUnreadCounts(counts: Bootstrap['unread_counts'] | null) {
+  // Older preview APIs omit totals altogether; do not overwrite the cache with zeros.
+  if (!counts || typeof counts !== 'object' || Array.isArray(counts)) {
+    throw new Error('Unread totals are missing. Update the native API and web preview together.')
+  }
+  return counts
+}
+
 export async function dbBootstrap(expected: Checkpoint | undefined, snapshot: Bootstrap) {
+  const counts = requireUnreadCounts(snapshot.unread_counts)
   const next = { epoch: crypto.randomUUID(), cursor: snapshot.cursor }
   return writeCache(async (tx) => {
     if (!matches(await tx.objectStore('sync').get(checkpointKey), expected)) {
@@ -121,7 +130,9 @@ export async function dbBootstrap(expected: Checkpoint | undefined, snapshot: Bo
     }
     await Promise.all(stores.map((name) => tx.objectStore(name).clear()))
     for (const row of snapshot.folders) await tx.objectStore('folders').put(row)
-    for (const row of snapshot.feeds) await tx.objectStore('feeds').put(readerFeed(row))
+    for (const row of snapshot.feeds) {
+      await tx.objectStore('feeds').put(readerFeed(row, counts[row.id] ?? 0))
+    }
     for (const row of snapshot.articles) await tx.objectStore('items').put(readerItem(row))
     await tx.objectStore('sync').put(next, checkpointKey)
 
@@ -130,13 +141,21 @@ export async function dbBootstrap(expected: Checkpoint | undefined, snapshot: Bo
 }
 
 export async function dbApplyChanges(expected: Checkpoint, page: ChangePage) {
+  const counts =
+    page.has_more && page.unread_counts === null ? null : requireUnreadCounts(page.unread_counts)
   // Do not touch IndexedDB if a malformed page cannot prove its own boundary.
   let seq = expected.cursor
   for (const change of page.changes) {
     if (change.seq <= expected.cursor) continue // replay already committed
     if (change.seq <= seq) throw new Error('Changes arrived out of order.')
-    if (change.op === 'upsert' && change.record?.id !== change.id)
-      throw new Error('Invalid change record.')
+    if (change.op === 'upsert') {
+      if (change.record?.id !== change.id) throw new Error('Invalid change record.')
+      if (
+        change.kind === 'feed_read' &&
+        (!Number.isSafeInteger(change.record.max_article_id) || change.record.max_article_id <= 0)
+      )
+        throw new Error('Invalid feed read boundary.')
+    }
     seq = change.seq
   }
   if (page.cursor !== seq || (page.has_more && seq === expected.cursor))
@@ -144,7 +163,7 @@ export async function dbApplyChanges(expected: Checkpoint, page: ChangePage) {
 
   return writeCache(async (tx) => {
     if (!matches(await tx.objectStore('sync').get(checkpointKey), expected)) {
-      return false // another tab advanced or replaced the cache
+      return null // another tab advanced or replaced the cache
     }
     const items = tx.objectStore('items')
     const details = tx.objectStore('details')
@@ -167,7 +186,7 @@ export async function dbApplyChanges(expected: Checkpoint, page: ChangePage) {
         if (kind === 'folder') await folders.put(change.record)
         if (kind === 'feed') {
           const before = await feeds.get(id)
-          const next = readerFeed(change.record)
+          const next = readerFeed(change.record, before?.unreadCount ?? 0)
           if (before?.folderId !== next.folderId) {
             await invalidateFolderHistory(before?.folderId)
             await invalidateFolderHistory(next.folderId)
@@ -175,6 +194,17 @@ export async function dbApplyChanges(expected: Checkpoint, page: ChangePage) {
           await feeds.put(next)
         }
         if (kind === 'article') await items.put(readerItem(change.record))
+        if (kind === 'feed_read') {
+          // Duplicate index keys are ordered by article ID. History/detail may
+          // already have cached articles ingested after this event.
+          for (
+            let row = await items.index('by-feed').openCursor(id);
+            row && row.primaryKey <= change.record.max_article_id;
+            row = await row.continue()
+          ) {
+            if (row.value.unread) await row.update({ ...row.value, unread: false })
+          }
+        }
       } else if (kind === 'article') await removeItem(id)
       else if (kind === 'folder') {
         await folders.delete(id)
@@ -186,9 +216,21 @@ export async function dbApplyChanges(expected: Checkpoint, page: ChangePage) {
         await history.delete(`feed_id=${id}&read=false`)
       }
     }
-    await tx.objectStore('sync').put({ ...expected, cursor: page.cursor }, checkpointKey)
+    const advanced = page.cursor !== expected.cursor
+    let totalsChanged = false
+    if (counts && !page.has_more) {
+      for (const feed of await feeds.getAll()) {
+        const count = counts[feed.id] ?? 0
+        if (feed.unreadCount !== count) {
+          await feeds.put({ ...feed, unreadCount: count })
+          totalsChanged = true
+        }
+      }
+    }
+    if (advanced)
+      await tx.objectStore('sync').put({ ...expected, cursor: page.cursor }, checkpointKey)
 
-    return true
+    return { changed: advanced || totalsChanged }
   })
 }
 
@@ -281,16 +323,13 @@ export async function dbGetReaderSnapshot(): Promise<ReaderSnapshot> {
   ])
   await tx.done
   const bodies = new Map(details.map(({ id, body }) => [id, body]))
-  const counts = new Map<number, number>()
   for (const item of items) {
     const body = bodies.get(item.id)
     if (body !== undefined) {
       item.body = body
       item.contentLoaded = true
     }
-    if (item.unread) counts.set(item.feedId, (counts.get(item.feedId) ?? 0) + 1)
   }
-  for (const feed of feeds) feed.unreadCount = counts.get(feed.id) ?? 0
   return {
     epoch: checkpoint?.epoch,
     items,
