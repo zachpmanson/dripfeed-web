@@ -93,7 +93,19 @@ unread totals. Older bundles do not replay bulk reads and are not supported.
   try a complete MP3 or MP4 (up to 16 MiB, fetched anonymously by Dripfeed).
   Use **Open audio/video attachment** to visit it separately if playback is
   unavailable. Nothing plays automatically; the player is discarded when you
-  leave the reader. List and newspaper previews do not load enclosures or article images.
+  leave the reader. The list never requests article images.
+- **Show newspaper thumbnails (online)** is off by default and available only
+  in the local preview. It uses existing feed-declared PNG/JPEG image enclosures
+  (including Media RSS image content), not inline pictures, `media:thumbnail`,
+  or publisher pages. Only larger newspaper cards near the viewport can request
+  an image; the browser requests Dripfeed, never the publisher, but Dripfeed may
+  make an anonymous publisher request. The reader, Offline mode, and a hidden
+  newspaper pane do not load thumbnails. Missing, failed, or unsupported
+  images leave the headline and excerpt intact. Each view tries at most 64
+  article IDs once, two at a time, and keeps only those results in memory until
+  navigation to another scope/layout. In-flight work is canceled on leaving the
+  pane or card's near-viewport area. Older cached rows may lack the availability
+  flag until replaced by bootstrap or a new article upsert.
 - **Show feed icons** in Settings controls the sidebar, list and newspaper.
   When enabled, Dripfeed may fetch feed-declared icons through its bounded
   server-side image fetcher. Missing and unsupported icons use the RSS glyph.

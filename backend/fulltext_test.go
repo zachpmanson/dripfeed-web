@@ -177,7 +177,7 @@ func TestFulltextAPISeparatePersistenceAndEligibility(t *testing.T) {
 				t.Errorf("unexpected stored URL %s", raw)
 			}
 			return fixturePage(), nil
-		}, nil, nil, nil))
+		}, nil, nil, nil, nil))
 		t.Cleanup(s.Close)
 		return s
 	}

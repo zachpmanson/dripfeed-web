@@ -18,12 +18,14 @@ interface Props {
   articleCssMode: ArticleCssMode
   articleCss: string
   showFavicons: boolean
+  showNewspaperThumbnails?: boolean
   singleClickRead: boolean
   dimBoilerplate: boolean
   onUiTheme: (v: ThemeSetting) => void
   onArticleCssMode: (v: ArticleCssMode) => void
   onArticleCss: (v: string) => void
   onShowFavicons: (v: boolean) => void
+  onShowNewspaperThumbnails?: (v: boolean) => void
   onSingleClickRead: (v: boolean) => void
   onDimBoilerplate: (v: boolean) => void
   onClose: () => void
@@ -37,12 +39,14 @@ export function SettingsModal({
   articleCssMode,
   articleCss,
   showFavicons,
+  showNewspaperThumbnails = false,
   singleClickRead,
   dimBoilerplate,
   onUiTheme,
   onArticleCssMode,
   onArticleCss,
   onShowFavicons,
+  onShowNewspaperThumbnails,
   onSingleClickRead,
   onDimBoilerplate,
   onClose,
@@ -147,6 +151,22 @@ export function SettingsModal({
             Show feed icons
           </label>
         </div>
+        {onShowNewspaperThumbnails && (
+          <div className="setting-row">
+            <label className="setting-label checkbox">
+              <Checkbox.Root
+                checked={showNewspaperThumbnails}
+                onCheckedChange={(checked) => onShowNewspaperThumbnails(checked === true)}
+                className="inline-flex size-4 shrink-0 items-center justify-center rounded-sm border border-app-border bg-app-bg text-app-on-accent data-[checked]:bg-app-accent focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-app-accent"
+              >
+                <Checkbox.Indicator aria-hidden>
+                  <IconCheck className="size-4" aria-hidden="true" />
+                </Checkbox.Indicator>
+              </Checkbox.Root>
+              Show newspaper thumbnails (online)
+            </label>
+          </div>
+        )}
         <div className="setting-row">
           <label className="setting-label checkbox">
             <Checkbox.Root

@@ -246,6 +246,24 @@ export function saveSingleClickRead(v: boolean): void {
   }
 }
 
+const NEWSPAPER_THUMBNAILS_KEY = 'dripfeed.showNewspaperThumbnails'
+
+export function loadShowNewspaperThumbnails(): boolean {
+  try {
+    return localStorage.getItem(NEWSPAPER_THUMBNAILS_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function saveShowNewspaperThumbnails(value: boolean): void {
+  try {
+    localStorage.setItem(NEWSPAPER_THUMBNAILS_KEY, value ? '1' : '0')
+  } catch {
+    /* ignore */
+  }
+}
+
 const FAVICONS_KEY = 'dripfeed.showFavicons'
 
 export function loadShowFavicons(): boolean {

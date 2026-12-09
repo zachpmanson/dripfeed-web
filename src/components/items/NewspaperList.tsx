@@ -10,6 +10,7 @@ import {
 import type { NewsItem } from '../../api/types'
 import type { ItemListProps } from './ItemList'
 import NewspaperStory from './NewspaperStory'
+import useNewspaperThumbnails from './useNewspaperThumbnails'
 import TrailingRow from './TrailingRow'
 import { newspaperRole } from './newspaperPresentation'
 import { newspaperOwnership, ownedNewspaperItems, ownedNewspaperStacks } from './newspaperOwnership'
@@ -68,6 +69,7 @@ export default function NewspaperList({
   feedTitle,
   feedById,
   showFavicons = true,
+  showNewspaperThumbnails = false,
   singleClickRead = false,
   onSelect,
   onRead,
@@ -82,6 +84,7 @@ export default function NewspaperList({
   paging = null,
 }: ItemListProps & { motionSnapshot: MutableRefObject<NewspaperMotionSnapshot | null> }) {
   const scrollRef = useRef<HTMLDivElement>(null)
+  const observeThumbnail = useNewspaperThumbnails(active && showNewspaperThumbnails, scrollRef)
   const listRef = useRef<HTMLUListElement>(null)
   const sentinelRef = useRef<HTMLLIElement>(null)
   const [geometry, setGeometry] = useState(() => ({
@@ -471,6 +474,7 @@ export default function NewspaperList({
       feedTitle={feedTitle}
       feedById={feedById}
       showFavicons={showFavicons}
+      observeThumbnail={observeThumbnail}
       singleClickRead={singleClickRead}
       onSelect={selectStory}
       onRead={onRead}

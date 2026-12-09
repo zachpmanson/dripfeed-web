@@ -88,6 +88,31 @@ counts `feeds_added`, `folders_added`, `duplicate_feeds`, `invalid_feeds`, and
 writes nothing, including no change events. New folders and feeds emit standard
 upserts in the same transaction; the normal poller picks up subscriptions later.
 
+## Local newspaper thumbnails
+
+Article metadata may include `has_thumbnail: true` when native ingestion stored
+an eligible image enclosure or Media RSS image `content`. This is availability,
+not a successful download, and the candidate URL is not in metadata. There is
+no new candidate extraction or migration; `media:thumbnail`, body images,
+article pages, feed icons and AV enclosures are not fallback sources. Previously
+logged rows are not rewritten.
+
+`GET /api/v1/articles/{id}/thumbnail` is registered only for an exact `-origin`
+using `127.0.0.1`, `localhost`, or `[::1]`, and needs the matching `Host` and
+positive same-origin Fetch Metadata or exact `Origin` evidence. It accepts no
+query or body and does not perform publisher work on HEAD. The route selects
+only the stored candidate for that article. PNG/JPEG use the same pinned,
+credential-free transport, shared setup limits, and fresh raster encoder as
+reader images and feed icons. Each thumbnail has a 2.2 s fetch/encode budget,
+256 KiB input, 2 Mi pixels, a 3,072 px source dimension cap, and at most 256 px
+per output edge and 48 KiB of encoded output. The service does not retry failed
+fetches, rejects busy requests rather than queueing, and permits at most two
+in-flight thumbnail jobs total, one per ID. The in-memory server cache holds up
+to 128 successes/misses (one hour/five minutes), always checking the current
+article and candidate; HTTP responses are `no-store`. Browser opt-in controls
+when the app makes requests; as with the rest of the local preview, this is not
+a security boundary against other processes with access to the loopback API.
+
 ## Password-protected RSS
 
 In **Add → Feed**, enable **Feed requires HTTP Basic authentication** and enter the publisher's credentials, not your Dripfeed sign-in. API writes include `"credentials":{"username":"…","password":"…"}` only on `POST /feeds`. The username is 1–256 UTF-8 bytes and cannot contain `:`; the password is 0–1024 UTF-8 bytes. Both keys are required when the pair is included. Control characters are not allowed, and whitespace is not trimmed. HTTPS feeds only. Omit the field for public feeds; neither `null` nor credential updates are supported. The app doesn't store form values in browser storage. As with other password fields, use a trusted browser profile and don't ask a password manager or devtools to save them.

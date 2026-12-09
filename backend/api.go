@@ -30,19 +30,43 @@ func newAPI(db *sql.DB, origin string, feedKey cipher.AEAD) http.Handler {
 	dial := (&net.Dialer{}).DialContext
 	// Keep the shared DNS/TCP/TLS ceiling even with playback enabled.
 	slots := make(chan struct{}, 10)
+	var thumbnail fetcher
+	if localPreviewHost(origin) != "" {
+		thumbnail = imageFetcher(interactiveLookup, dial, origin, thumbnailRasterProfile, slots)
+	}
 	return apiWithMedia(db, origin, feedKey, articleFetcher(interactiveLookup, dial, origin, slots),
 		imageFetcher(interactiveLookup, dial, origin, articleRasterProfile, slots),
 		imageFetcher(interactiveLookup, dial, origin, iconRasterProfile, slots),
-		resourceFetcher(interactiveLookup, dial, playbackProfile, origin, slots))
+		resourceFetcher(interactiveLookup, dial, playbackProfile, origin, slots), thumbnail)
 }
 
-func apiWithMedia(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML, fetchImage, fetchIcon, fetchPlayback fetcher) http.Handler {
+func localPreviewHost(origin string) string {
+	u, err := url.Parse(origin)
+	if err == nil && (u.Scheme == "http" || u.Scheme == "https") && origin == u.Scheme+"://"+u.Host {
+		switch u.Hostname() {
+		case "localhost", "127.0.0.1", "::1":
+			return u.Host
+		}
+	}
+	return ""
+}
+
+func apiWithMedia(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML, fetchImage, fetchIcon, fetchPlayback, fetchThumbnail fetcher) http.Handler {
 	fulltext := fulltextService{db: db, fetch: fetchHTML, active: make(map[int64]bool)}
 	images := articleImageService{db: db, fetch: fetchImage, fulltext: &fulltext,
 		active: make(map[int64]bool), recent: make(map[int64]time.Time)}
-	icons := iconService{db: db, fetch: fetchIcon, cache: make(map[int64]iconEntry), pending: make(map[int64]chan struct{})}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/v1/feeds/{id}/icon", icons.serve(origin))
+	mux.HandleFunc("GET /api/v1/feeds/{id}/icon", feedIcons(db, fetchIcon).serve(origin, "feed icon", true))
+	if host := localPreviewHost(origin); fetchThumbnail != nil && host != "" {
+		serve := articleThumbnails(db, fetchThumbnail).serve(origin, "article thumbnail", false)
+		mux.HandleFunc("GET /api/v1/articles/{id}/thumbnail", func(w http.ResponseWriter, r *http.Request) {
+			if r.Host != host {
+				http.NotFound(w, r)
+				return
+			}
+			serve(w, r)
+		})
+	}
 	playback := playbackService{db: db, fetch: fetchPlayback}
 	mux.HandleFunc("POST /api/v1/articles/{id}/playback", playback.serve(origin))
 	register := func(pattern string, status int, handle endpoint) {

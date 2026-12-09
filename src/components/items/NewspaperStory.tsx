@@ -3,6 +3,8 @@ import { memo, useMemo } from 'react'
 import type { NewsItem, NewsFeed } from '../../api/types'
 import { FeedIcon } from '../feed/FeedIcon'
 import { IconButton } from '../ui/IconButton'
+import NewspaperThumbnail from './NewspaperThumbnail'
+import type { ObserveThumbnail } from './useNewspaperThumbnails'
 import { previewExcerpt, previewTitle } from './newspaperPreview'
 import { newspaperExcerptLimit, type NewspaperRole } from './newspaperPresentation'
 
@@ -14,6 +16,7 @@ export default memo(function NewspaperStory({
   feedTitle,
   feedById,
   showFavicons = true,
+  observeThumbnail,
   singleClickRead,
   onSelect,
   onRead,
@@ -26,6 +29,7 @@ export default memo(function NewspaperStory({
   feedTitle: (feedId: number) => string
   feedById?: (feedId: number) => NewsFeed | undefined
   showFavicons?: boolean
+  observeThumbnail?: ObserveThumbnail
   singleClickRead: boolean
   onSelect: (id: number) => void
   onRead?: (item: NewsItem) => void
@@ -34,6 +38,12 @@ export default memo(function NewspaperStory({
   const feed = showFavicons ? feedById?.(item.feedId) : undefined
   const excerpt = useMemo(() => previewExcerpt(item, newspaperExcerptLimit(role)), [item, role])
   const title = useMemo(() => previewTitle(item), [item])
+  const thumbnail =
+    observeThumbnail &&
+    item.hasThumbnail === true &&
+    (role === 'lead' || role === 'feature' || role === 'image') ? (
+      <NewspaperThumbnail id={item.id} observe={observeThumbnail} />
+    ) : null
   return (
     <li
       aria-posinset={index === undefined ? undefined : index + 1}
@@ -103,6 +113,7 @@ export default memo(function NewspaperStory({
             {title}
           </button>
         </h2>
+        {role === 'image' && thumbnail}
         {excerpt && (
           <p
             className={`newspaper-excerpt m-0 ${item.unread ? 'text-app-text' : 'text-app-muted'}`}
@@ -110,6 +121,7 @@ export default memo(function NewspaperStory({
             {excerpt}
           </p>
         )}
+        {role !== 'image' && thumbnail}
       </article>
     </li>
   )

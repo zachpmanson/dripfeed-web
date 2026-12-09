@@ -77,12 +77,14 @@ export default function App() {
     articleCssMode,
     articleCss,
     showFavicons,
+    showNewspaperThumbnails,
     singleClickRead,
     dimBoilerplate,
     setUiTheme,
     setArticleCssMode,
     setArticleCss,
     setShowFavicons,
+    setShowNewspaperThumbnails,
     setSingleClickRead,
     setDimBoilerplate,
   } = useThemePreferences()
@@ -98,6 +100,7 @@ export default function App() {
   }
 
   const { pool, feeds, folders, loadingMore, offline } = store
+  const localPreview = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
 
   const model = buildAppViewModel({
     pool,
@@ -208,6 +211,7 @@ export default function App() {
             feedTitle={feedTitle}
             feedById={feedById}
             showFavicons={showFavicons && !offline}
+            showNewspaperThumbnails={localPreview && showNewspaperThumbnails && !offline}
             singleClickRead={!offline && singleClickRead}
             onSelect={(id, focusReader) => {
               if (focusReader && unreadOnly) setListFocusId(id)
@@ -310,6 +314,8 @@ export default function App() {
           onArticleCssMode={setArticleCssMode}
           onArticleCss={setArticleCss}
           onShowFavicons={setShowFavicons}
+          showNewspaperThumbnails={showNewspaperThumbnails}
+          onShowNewspaperThumbnails={localPreview ? setShowNewspaperThumbnails : undefined}
           onSingleClickRead={setSingleClickRead}
           onDimBoilerplate={setDimBoilerplate}
           onClose={() => setShowSettings(false)}

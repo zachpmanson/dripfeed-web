@@ -29,6 +29,7 @@ export interface ArticleRecord {
   starred: boolean
   excerpt?: string
   author?: string
+  has_thumbnail?: boolean
 }
 
 export type Change = { seq: number; id: number } & (
@@ -81,7 +82,8 @@ const isArticle = (row: unknown) =>
   isBoolean(row.read) &&
   isBoolean(row.starred) &&
   (row.excerpt === undefined || isString(row.excerpt)) &&
-  (row.author === undefined || isString(row.author))
+  (row.author === undefined || isString(row.author)) &&
+  (row.has_thumbnail === undefined || isBoolean(row.has_thumbnail))
 const isCounts = (value: unknown) =>
   isRecord(value) &&
   Object.entries(value).every(([id, count]) => isId(Number(id)) && isCursor(count))
@@ -160,9 +162,20 @@ export function feedIconPath(id: number, revision = 0) {
     : ''
 }
 
-export async function fetchFeedIcon(path: string, signal: AbortSignal): Promise<Blob | null> {
-  // A mounted icon gets at most two retries; missing and invalid icons are terminal.
-  const delays = [350, 900]
+export const fetchFeedIcon = (path: string, signal: AbortSignal) =>
+  fetchSmallRaster(path, signal, 16 << 10, [350, 900])
+
+export const fetchArticleThumbnail = (id: number, signal: AbortSignal) =>
+  isId(id)
+    ? fetchSmallRaster(`${API_PREFIX}/articles/${id}/thumbnail`, signal, 48 << 10)
+    : Promise.resolve(null)
+
+async function fetchSmallRaster(
+  path: string,
+  signal: AbortSignal,
+  maxBytes: number,
+  delays: number[] = [],
+): Promise<Blob | null> {
   for (let attempt = 0; !signal.aborted; attempt++) {
     const response = await fetch(path, {
       mode: 'same-origin',
@@ -176,7 +189,8 @@ export async function fetchFeedIcon(path: string, signal: AbortSignal): Promise<
       response.ok &&
       ['image/png', 'image/jpeg'].includes(response.headers.get('Content-Type') ?? '')
     ) {
-      return response.blob()
+      const blob = await response.blob()
+      return blob.size > 0 && blob.size <= maxBytes ? blob : null
     }
     void response.body?.cancel().catch(() => {})
     if (response.status !== 503 || attempt === delays.length || signal.aborted) break

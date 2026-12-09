@@ -36,6 +36,7 @@ export interface ItemListProps {
   feedTitle: (feedId: number) => string
   feedById?: (feedId: number) => NewsFeed | undefined
   showFavicons?: boolean
+  showNewspaperThumbnails?: boolean
   singleClickRead?: boolean
   onSelect: (id: number, focusReader?: boolean) => void
   onRead?: (item: NewsItem) => void // optimistic removal hook once read

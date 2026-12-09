@@ -41,15 +41,16 @@ type feed struct {
 }
 
 type article struct {
-	ID        int64  `json:"id"`
-	FeedID    int64  `json:"feed_id"`
-	Title     string `json:"title"`
-	URL       string `json:"url"`
-	Published *int64 `json:"published"`
-	Read      bool   `json:"read"`
-	Starred   bool   `json:"starred"`
-	Excerpt   string `json:"excerpt,omitempty"`
-	Author    string `json:"author,omitempty"`
+	ID           int64  `json:"id"`
+	FeedID       int64  `json:"feed_id"`
+	Title        string `json:"title"`
+	URL          string `json:"url"`
+	Published    *int64 `json:"published"`
+	Read         bool   `json:"read"`
+	Starred      bool   `json:"starred"`
+	Excerpt      string `json:"excerpt,omitempty"`
+	Author       string `json:"author,omitempty"`
+	HasThumbnail bool   `json:"has_thumbnail,omitempty"`
 }
 
 type articleDetail struct {
@@ -335,11 +336,11 @@ func getFeed(ctx context.Context, db queries, id int64) (feed, error) {
 	return scanFeed(db.QueryRowContext(ctx, `SELECT `+feedCols+` FROM feeds WHERE id=?`, id))
 }
 
-const articleCols = `a.id,a.feed_id,a.title,a.url,a.published,a.is_read,a.starred,a.excerpt,a.author`
-const articleReturning = `id,feed_id,title,url,published,is_read,starred,excerpt,author`
+const articleCols = `a.id,a.feed_id,a.title,a.url,a.published,a.is_read,a.starred,a.excerpt,a.author,a.image_url<>''`
+const articleReturning = `id,feed_id,title,url,published,is_read,starred,excerpt,author,image_url<>''`
 
 func (a *article) scanFields() []any {
-	return []any{&a.ID, &a.FeedID, &a.Title, &a.URL, &a.Published, &a.Read, &a.Starred, &a.Excerpt, &a.Author}
+	return []any{&a.ID, &a.FeedID, &a.Title, &a.URL, &a.Published, &a.Read, &a.Starred, &a.Excerpt, &a.Author, &a.HasThumbnail}
 }
 
 func scanArticle(row scanner) (a article, err error) {

@@ -104,6 +104,7 @@ function readerItem(record: ArticleRecord): NewsItem {
     starred: record.starred,
     excerpt: record.excerpt,
     author: record.author,
+    ...(record.has_thumbnail === true ? { hasThumbnail: true } : {}),
     body: '',
   }
 }

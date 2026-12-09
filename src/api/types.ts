@@ -13,6 +13,7 @@ export interface NewsItem {
   // Optional plaintext metadata, independent of the reader body.
   excerpt?: string
   author?: string | null
+  hasThumbnail?: boolean
   rtl?: boolean
 }
 

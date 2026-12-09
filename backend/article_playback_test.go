@@ -143,7 +143,7 @@ func TestPlaybackRouteAdmissionAndOwnership(t *testing.T) {
 		}
 		return fetched{Body: playbackMP3(), ContentType: "audio/mpeg"}, nil
 	}
-	api := apiWithMedia(db, testOrigin, nil, nil, nil, nil, fetch)
+	api := apiWithMedia(db, testOrigin, nil, nil, nil, nil, fetch, nil)
 	for _, tc := range []struct {
 		name, method, path, body string
 		headers                  http.Header
@@ -179,7 +179,7 @@ func TestPlaybackRouteAdmissionAndOwnership(t *testing.T) {
 		})
 	}
 	w := httptest.NewRecorder()
-	apiWithMedia(db, "", nil, nil, nil, nil, fetch).ServeHTTP(w, playbackRequest("POST", playbackPath, `{}`, nil))
+	apiWithMedia(db, "", nil, nil, nil, nil, fetch, nil).ServeHTTP(w, playbackRequest("POST", playbackPath, `{}`, nil))
 	if w.Code != 403 || loads != 0 {
 		t.Fatalf("accepted with no origin configured: %d", w.Code)
 	}

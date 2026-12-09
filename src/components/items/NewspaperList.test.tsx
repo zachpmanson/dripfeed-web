@@ -1084,3 +1084,118 @@ it('reveals cached successors at the right-column tail without adding the tall l
   expect(represented()).toBe(3)
   bounds()
 })
+
+it('loads opted-in thumbnail blobs only for near eligible cards, with two requests and navigation cleanup', async () => {
+  const observers: FixtureIntersection[] = []
+  class FixtureIntersection {
+    targets = new Set<HTMLElement>()
+    constructor(
+      private callback: IntersectionObserverCallback,
+      readonly options?: IntersectionObserverInit,
+    ) {
+      observers.push(this)
+    }
+    observe(target: HTMLElement) {
+      this.targets.add(target)
+    }
+    unobserve(target: HTMLElement) {
+      this.targets.delete(target)
+    }
+    disconnect() {
+      this.targets.clear()
+    }
+    intersect(near = true) {
+      this.callback(
+        [...this.targets].map((target) => ({
+          target,
+          isIntersecting: near,
+          intersectionRatio: near ? 1 : 0,
+          boundingClientRect: target.getBoundingClientRect(),
+          intersectionRect: near ? target.getBoundingClientRect() : new DOMRect(),
+          rootBounds: null,
+          time: 0,
+        })),
+        this as unknown as IntersectionObserver,
+      )
+    }
+  }
+  const activeObserver = () =>
+    [...observers].reverse().find((observer) => observer.options?.root === pane())
+  vi.stubGlobal('IntersectionObserver', FixtureIntersection)
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const network = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+  const respond = new Map<string, (response: Response) => void>()
+  const request = vi.fn(
+    (path: string, init: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        respond.set(path, resolve)
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true })
+      }),
+  )
+  vi.stubGlobal('fetch', request)
+  const revoke = vi.fn()
+  vi.stubGlobal(
+    'URL',
+    Object.assign(class extends URL {}, {
+      createObjectURL: () => 'blob:local-fixture',
+      revokeObjectURL: revoke,
+    }),
+  )
+  const items = pool.slice(0, 6).map((item) => ({
+    ...item,
+    hasThumbnail: item.id !== 6,
+    excerpt: `Excerpt ${item.id}`,
+  }))
+  await render({ items })
+  expect(activeObserver()).toBeUndefined()
+  await render({ showNewspaperThumbnails: true, newspaper: false })
+  expect(request).not.toHaveBeenCalled()
+  await render({ newspaper: true, active: false })
+  expect(activeObserver()).toBeUndefined()
+  await render({ active: true })
+  const observer = activeObserver()!
+  expect(observer.options?.rootMargin).toBe('160px 0px')
+  expect(
+    [...observer.targets]
+      .map((node) => node.closest('li')?.querySelector('h2')?.textContent)
+      .sort(),
+  ).toEqual(['Story 1', 'Story 3', 'Story 5'])
+  await act(async () => observer.intersect(false))
+  expect(request).not.toHaveBeenCalled()
+  await act(async () => observer.intersect())
+  expect(request).toHaveBeenCalledTimes(2)
+  const first = request.mock.calls[0][0]
+  expect(first).toBe('/api/v1/articles/1/thumbnail')
+  expect(request.mock.calls[0][1]).toMatchObject({
+    mode: 'same-origin',
+    redirect: 'error',
+    referrerPolicy: 'no-referrer',
+    cache: 'no-store',
+  })
+  await act(async () =>
+    respond.get(first)!(
+      new Response('synthetic raster', { headers: { 'Content-Type': 'image/png' } }),
+    ),
+  )
+  expect(request).toHaveBeenCalledTimes(3)
+  const img = host.querySelector('.newspaper-lead img')!
+  expect(img.getAttribute('src')).toBe('blob:local-fixture')
+  expect(img.getAttribute('loading')).toBe('lazy')
+  expect(host.querySelector('.newspaper-lead .newspaper-excerpt')?.textContent).toBe('Excerpt 1')
+  const second = request.mock.calls[1][0]
+  await act(async () => respond.get(second)!(new Response(null, { status: 503 })))
+  await act(async () => observer.intersect())
+  expect(request).toHaveBeenCalledTimes(3)
+  const pending = request.mock.calls[2][1].signal!
+  await render({ active: false })
+  expect(pending.aborted).toBe(true)
+  expect(revoke).toHaveBeenCalledWith('blob:local-fixture')
+  expect(host.querySelector('img')).toBeNull()
+  await act(async () => observer.intersect()) // stale callback cannot resume work
+  expect(request).toHaveBeenCalledTimes(3)
+  network.mockReturnValue(false)
+  await act(async () => window.dispatchEvent(new Event('offline')))
+  await render({ active: true, windowKey: 'other' })
+  expect(activeObserver()?.targets.size ?? 0).toBe(0)
+  expect(request).toHaveBeenCalledTimes(3)
+})
