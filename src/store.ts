@@ -129,10 +129,17 @@ export function syncNative() {
 
 const rebuilt = 'The native cache was rebuilt. Please select the item or feed again.'
 
-export function loadHistory(epoch: string, scope: HistoryScope, canRequest = () => true) {
+export function loadHistory(
+  epoch: string,
+  scope: HistoryScope,
+  canRequest = () => true,
+  expected?: { before: number | undefined },
+) {
   return enqueue(async () => {
     let current = await dbHistoryState(scope.key)
     const before = current.before
+    // A queued first-page intent must not become a tail request if another
+    // visit/tab hydrated the scope before this operation reached the queue.
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         if (
@@ -140,7 +147,8 @@ export function loadHistory(epoch: string, scope: HistoryScope, canRequest = () 
           current.checkpoint?.restoreRequired ||
           current.checkpoint?.epoch !== epoch ||
           current.before !== before ||
-          before === null
+          before === null ||
+          (expected && expected.before !== before)
         )
           return
         const page = await fetchHistory(scope, before)
@@ -149,6 +157,7 @@ export function loadHistory(epoch: string, scope: HistoryScope, canRequest = () 
         // advance the other tab's bookmark or carry the request into a new epoch.
         if (attempt === 0) current = await dbHistoryState(scope.key)
       }
+      return 'conflict' as const
     } finally {
       // Even if neither attempt commits, the other tab's snapshot is newer.
       publish()

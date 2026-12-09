@@ -16,15 +16,23 @@ import { buildAppViewModel } from './appViewModel'
 import type { NewsItem } from './api/types'
 
 export default function App() {
-  const { view, setView, selectedId, setSelectedId, clearUnavailableItem, bindCache } =
-    useUrlState()
+  const {
+    view,
+    setView,
+    selectedId,
+    setSelectedId,
+    clearUnavailableItem,
+    clearUnavailableScope,
+    bindCache,
+  } = useUrlState()
   const [dismissedDetail, setDismissedDetail] = useState('')
   // Bumped when the reader header's feed name is clicked, so the sidebar
   // knows to reveal (expand folder + scroll) that feed in sync.
   const [revealNonce, setRevealNonce] = useState(0)
   const { sortMode, setSortMode, showMode, setShowMode } = useListPreferences()
   const { presentation, setPresentation, newspaper } = usePresentation()
-  const store = useStore(view, showMode)
+  const [bound, setBound] = useState({ epoch: '', reset: 0 })
+  const store = useStore(view, showMode, bound.epoch)
   const [addRequest, setAddRequest] = useState<number | null>(null)
   const addSequence = useRef(0)
   const closeAdd = () => setAddRequest((current) => (current === addRequest ? null : current))
@@ -37,7 +45,6 @@ export default function App() {
     if (!store.ready || store.offline) setAddRequest(null)
   }, [store.ready, store.offline])
 
-  const [bound, setBound] = useState({ epoch: '', reset: 0 })
   useEffect(() => {
     if (!store.epoch || bound.epoch === store.epoch) return
     const rebuilt = store.resetCount !== bound.reset
@@ -48,6 +55,17 @@ export default function App() {
     }
     setBound({ epoch: store.epoch, reset: store.resetCount })
   }, [bound, store.epoch, store.resetCount, bindCache])
+
+  const missingScope =
+    store.ready &&
+    !store.authFailure &&
+    !store.offline &&
+    bound.epoch === store.epoch &&
+    ((view.kind === 'feed' && !store.feeds.has(view.id)) ||
+      (view.kind === 'folder' && !store.folders.some((folder) => folder.id === view.id)))
+  useEffect(() => {
+    if (missingScope) clearUnavailableScope(view)
+  }, [clearUnavailableScope, missingScope, view])
 
   const {
     uiTheme,
@@ -115,7 +133,9 @@ export default function App() {
   const feedTitle = (feedId: number) => feeds.get(feedId)?.title ?? `feed ${feedId}`
   const feedById = (feedId: number) => feeds.get(feedId)
   const newspaperReader = newspaper && selectedId !== null
-  const implicitId = selected?.id ?? null
+  // List mode may preview a cached body, but discovering metadata must not
+  // open it over the network. Only an explicit selection/deep link can do so.
+  const implicitId = selected?.contentLoaded ? selected.id : null
   const detailId =
     selectedId ??
     (newspaper || dismissedDetail === `${store.epoch}:${implicitId}` ? null : implicitId)
@@ -189,8 +209,19 @@ export default function App() {
             }
             rarityMode={sortMode === 'rarity'}
             rarityStats={rarStats}
-            emptyText={moreServer ? 'No matching items loaded yet.' : 'No matching items.'}
+            emptyText={
+              offline
+                ? 'No matching items are cached.'
+                : loadingMore
+                  ? 'Loading matching items…'
+                  : store.loadMoreFailed
+                    ? 'Could not load matching items.'
+                    : moreServer
+                      ? 'No matching items loaded yet.'
+                      : 'No matching items.'
+            }
             onLoadMore={store.loadMore}
+            loadMoreFailed={store.loadMoreFailed}
             moreServer={moreServer}
             drained={drained}
             loadingMore={loadingMore}
@@ -212,7 +243,7 @@ export default function App() {
               item={readerItem}
               articleId={detailId}
               readOnly={offline}
-              loadArticle={offline ? undefined : store.actions.openArticle}
+              loadArticle={offline || selectedId === null ? undefined : store.actions.openArticle}
               loadFulltext={offline ? undefined : store.actions.openFulltext}
               loadImages={offline ? undefined : store.actions.openImages}
               autoExtract={

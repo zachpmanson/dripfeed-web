@@ -32,6 +32,15 @@ export default function useUrlState() {
     setState((previous) => ({ ...previous, selectedId: null, historyMode: 'replace' }))
   }, [])
 
+  const clearUnavailableScope = useCallback((view: View) => {
+    // The catalog proves the scope is gone, not that a linked article is gone.
+    setState((previous) =>
+      previous.view === view
+        ? { ...previous, view: defaultRoute.view, historyMode: 'replace' }
+        : previous,
+    )
+  }, [])
+
   const bindCache = useCallback((epoch: string, rebuilt: boolean) => {
     const previous = window.history.state?.dripfeedNativeEpoch
     cacheEpoch.current = epoch
@@ -82,6 +91,7 @@ export default function useUrlState() {
     selectedId: state.selectedId,
     setSelectedId,
     clearUnavailableItem,
+    clearUnavailableScope,
     bindCache,
   }
 }

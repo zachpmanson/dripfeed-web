@@ -44,6 +44,7 @@ export interface ItemListProps {
   emptyText?: string
   autoPage?: boolean
   onLoadMore?: () => void
+  loadMoreFailed?: boolean
   moreServer?: boolean // a live cursor in the current view still pages deeper
   drained?: boolean // view's feeds are all paged to the server end
   loadingMore?: boolean
@@ -78,6 +79,7 @@ function StandardItemList({
   emptyText = 'No unread items. Nothing dripping?',
   autoPage = true,
   onLoadMore,
+  loadMoreFailed,
   moreServer = false,
   drained = false,
   loadingMore = false,
@@ -268,6 +270,7 @@ function StandardItemList({
       <TrailingRow
         sentinelRef={sentinelRef}
         onLoadMore={onLoadMore}
+        loadMoreFailed={loadMoreFailed}
         moreServer={moreServer}
         drained={drained}
         loadingMore={loadingMore}

@@ -53,7 +53,8 @@ try {
       (1,'uncached','Uncached fixture article','https://feed.invalid/1','<p>Freshly fetched paragraph</p>'),
       (1,'cached','Cached fixture article','https://feed.invalid/2','<p>Previously cached paragraph</p>');
       INSERT INTO article_fulltext(article_id,html,base_url) VALUES
-      (1,'<p>Extracted synthetic paragraph</p>','https://feed.invalid/1');`)
+      (1,'<p>Extracted synthetic paragraph</p>','https://feed.invalid/1'),
+      (2,'<p>Previously cached paragraph</p>','https://feed.invalid/2');`)
   } finally {
     db.close()
   }
@@ -125,8 +126,10 @@ try {
   }
   const reload = () => page.reload({ waitUntil: 'domcontentloaded' })
   await page.goto(origin)
+  await page.getByRole('list', { name: 'Items' }).getByText('Cached fixture article', { exact: true }).click()
   await body('Previously cached paragraph').waitFor()
-  assert.deepEqual(calls, ['GET /bootstrap', 'GET /articles/2'])
+  await page.getByRole('button', { name: 'Feed excerpt', exact: true }).waitFor()
+  assert.deepEqual(calls, ['GET /bootstrap', 'GET /articles/2', 'POST /articles/2/fulltext'])
 
   // Inspect while the first API check is outstanding, not just after failure.
   const beforeAbort = calls.length

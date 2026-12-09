@@ -75,6 +75,7 @@ export default function NewspaperList({
   emptyText = 'No unread items. Nothing dripping?',
   autoPage = true,
   onLoadMore,
+  loadMoreFailed,
   moreServer = false,
   drained = false,
   loadingMore = false,
@@ -573,6 +574,7 @@ export default function NewspaperList({
         <TrailingRow
           sentinelRef={sentinelRef}
           onLoadMore={() => revealOrRequest(true)}
+          loadMoreFailed={!hiddenLocal && loadMoreFailed}
           moreServer={hiddenLocal || moreServer}
           drained={!hiddenLocal && drained}
           loadingMore={loadingMore}

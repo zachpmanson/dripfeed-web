@@ -429,6 +429,27 @@ it('commits a restore fence only once and never fences a replacement epoch with 
   expect(await dbCheckpoint()).toEqual(replacement)
 })
 
+it('does not turn a first-page request into tail paging when another tab already hydrated it', async () => {
+  const { dbApplyHistory, dbBootstrap, dbCheckpoint, dbGetReaderSnapshot } = await import('./db')
+  const { historyScope } = await import('./api/native')
+  const { loadHistory, onStoreChange } = await import('./store')
+  const scope = historyScope({ kind: 'feed', id: 3 }, 'unread')
+  await dbBootstrap(undefined, bootstrap)
+  const checkpoint = (await dbCheckpoint())!
+  await dbApplyHistory(checkpoint, scope.key, undefined, {
+    articles: [article(64)],
+    next_before: 64,
+  })
+  const server = stubServer()
+  const refresh = vi.fn()
+  const unsubscribe = onStoreChange(refresh)
+  await loadHistory(checkpoint.epoch, scope, () => true, { before: undefined })
+  expect(server.calls).not.toHaveBeenCalled()
+  expect(refresh).toHaveBeenCalledTimes(1)
+  expect((await dbGetReaderSnapshot()).history.get(scope.key)).toBe(64)
+  unsubscribe()
+})
+
 it.each(['replay', 'replay twice', 'paged', 'rebuilt'] as const)(
   'reconciles an in-flight history page after another tab %s',
   async (race) => {

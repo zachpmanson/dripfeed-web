@@ -1,0 +1,335 @@
+// @vitest-environment jsdom
+import 'fake-indexeddb/auto'
+import { IDBFactory } from 'fake-indexeddb'
+import { act, StrictMode } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { ArticleRecord, Bootstrap, FeedRecord } from './api/native'
+
+const feed: FeedRecord = {
+  id: 3,
+  folder_id: 1,
+  url: 'https://fixture.invalid/feed',
+  title: 'Scoped feed',
+  source_title: '',
+  last_checked: null,
+  last_success: null,
+  poll_error: '',
+  full_text_enabled: true,
+}
+const article = (id: number, flags: Partial<ArticleRecord> = {}): ArticleRecord => ({
+  id,
+  feed_id: feed.id,
+  title: `Entry ${id}`,
+  url: 'https://fixture.invalid/story',
+  published: id,
+  read: false,
+  starred: false,
+  ...flags,
+})
+const bootstrap: Bootstrap = {
+  cursor: 4,
+  folders: [{ id: 1, name: 'Scoped folder' }],
+  feeds: [feed, { ...feed, id: 6, title: 'Unvisited feed', folder_id: null }],
+  articles: [article(70, { read: true })],
+  unread_counts: { 3: 4, 6: 0 },
+}
+const ready = { cursor: 4, changes: [], has_more: false, unread_counts: bootstrap.unread_counts }
+const seed = '/bootstrap?recent=10'
+const replay = '/changes?after=4&limit=200'
+const feedPage = '/articles?feed_id=3&limit=50'
+const folderUnread = '/articles?folder_id=1&read=false&limit=50'
+const stars = '/articles?starred=true&limit=50'
+const unread = '/articles?read=false&limit=50'
+const page = (articles: ArticleRecord[] = [], next_before: number | null = null) => ({
+  articles,
+  next_before,
+})
+const json = (value: unknown) => Response.json(value)
+const deferred = () => {
+  let respond!: (value: Response) => void
+  const response = new Promise<Response>((resolve) => (respond = resolve))
+  return { response, respond }
+}
+
+let root: Root
+let container: HTMLDivElement
+let paths: string[]
+const steps: [string, () => Response | Promise<Response>][] = []
+const server = (...script: typeof steps) => steps.push(...script)
+
+beforeEach(() => {
+  vi.resetModules()
+  vi.stubGlobal('indexedDB', new IDBFactory())
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('matchMedia', () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }))
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  )
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: vi.fn(),
+  })
+  localStorage.clear()
+  localStorage.setItem('dripfeed.showMode', 'all')
+  localStorage.setItem('dripfeed.sort', 'newest')
+  history.replaceState(null, '', '/?view=all')
+  paths = []
+  steps.length = 0
+  vi.stubGlobal('fetch', async (input: string) => {
+    const path = input.replace(/^\/api\/v1/, '')
+    paths.push(path)
+    const step = steps.shift()
+    if (step?.[0] !== path) throw new Error(`Unexpected request: ${path}, expected ${step?.[0]}`)
+    return step[1]()
+  })
+  container = document.body.appendChild(document.createElement('div'))
+  root = createRoot(container)
+})
+afterEach(async () => {
+  await act(async () => root.unmount())
+  container.remove()
+  Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView')
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+const mount = async () => {
+  const { default: App } = await import('./App')
+  await act(async () =>
+    root.render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    ),
+  )
+}
+const waitForUi = async (check: () => void) => {
+  const until = Date.now() + 1000
+  while (true) {
+    // Let IndexedDB, fetch continuations and React commit between assertions.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+    try {
+      check()
+      return
+    } catch (error) {
+      if (Date.now() >= until) throw error
+    }
+  }
+}
+const see = (text: string) => waitForUi(() => expect(container.textContent).toContain(text))
+const click = async (selector: string) => {
+  const node = container.querySelector<HTMLElement>(selector)
+  expect(node, selector).not.toBeNull()
+  await act(async () => node!.click())
+}
+const clickButton = async (text: string) => {
+  const node = [...container.querySelectorAll('button')].find((button) =>
+    button.textContent?.startsWith(text),
+  )
+  expect(node, text).toBeDefined()
+  await act(async () => node!.click())
+}
+const back = async () => {
+  await act(async () => {
+    const popped = new Promise<void>((resolve) =>
+      window.addEventListener('popstate', () => resolve(), { once: true }),
+    )
+    history.back()
+    await popped
+  })
+}
+
+it('tops up the visited feed in list mode, keeping its tail manual and its bodies unopened', async () => {
+  const first = deferred()
+  server(
+    [seed, () => json(bootstrap)],
+    [feedPage, () => first.response],
+    [`${feedPage}&before=25`, () => json(page([article(17)]))],
+    ['/articles/17', () => json({ ...article(17), content: '<p>Feed body</p>' })],
+    ['/articles/17/fulltext', () => json({ html: '<p>Full body</p>', base_url: feed.url })],
+  )
+  await mount()
+  await see('Entry 70')
+  expect(paths).toEqual([seed])
+  await click('[data-feed-id="3"]')
+  await see('Loading…')
+  expect(container.textContent).toContain('Entry 70')
+  await act(async () => first.respond(json(page([article(70), article(25)], 25))))
+  await see('Entry 25')
+  expect(paths).toEqual([seed, feedPage])
+  expect(container.querySelector('iframe')).toBeNull()
+
+  await clickButton('Load more')
+  await see('Entry 17')
+  await click('nav [data-feed-focus-fallback]')
+  await back()
+  expect(location.search).toBe('?view=feed&nativeScope=3')
+  expect(paths).toEqual([seed, feedPage, `${feedPage}&before=25`])
+  const story = [...container.querySelectorAll<HTMLElement>('.item')].find((row) =>
+    row.textContent?.includes('Entry 17'),
+  )!
+  await act(async () => story.click())
+  await waitForUi(() => expect(container.querySelector('iframe')?.srcdoc).toContain('Full body'))
+  expect(paths).toEqual([
+    seed,
+    feedPage,
+    `${feedPage}&before=25`,
+    '/articles/17',
+    '/articles/17/fulltext',
+  ])
+})
+
+it('shows loading, retry and confirmed empty in newspaper folder unread, then discovers older stars and unread', async () => {
+  localStorage.setItem('dripfeed.presentation', 'newspaper')
+  localStorage.setItem('dripfeed.showMode', 'unread')
+  const first = deferred()
+  server(
+    [seed, () => json(bootstrap)],
+    [folderUnread, () => first.response],
+    [folderUnread, () => json(page())],
+    [stars, () => json(page([article(19, { starred: true, read: true })], 19))],
+    [unread, () => json(page([article(18)]))],
+  )
+  await mount()
+  await see('Entry 70') // All items ignores the unread-only preference.
+  await click('[data-folder-id="1"]')
+  await see('Loading matching items…')
+  expect(container.textContent).not.toContain('No matching items.')
+  await act(async () => first.respond(Response.json({ error: 'Unavailable' }, { status: 503 })))
+  await see('Could not load matching items.')
+  expect(paths).toEqual([seed, folderUnread])
+  await clickButton('Retry loading items')
+  await see('No matching items.')
+  await clickButton('Starred')
+  await see('Entry 19')
+  expect(container.querySelector('[data-story-id="19"]')).not.toBeNull()
+  await clickButton('All unread')
+  await see('Entry 18')
+  await back()
+  await see('Entry 19') // A hydrated scope with a live cursor is not auto-paged on return.
+  expect(paths).toEqual([seed, folderUnread, folderUnread, stars, unread])
+})
+
+it('activates a separate feed-unread page when the show mode changes', async () => {
+  const feedUnread = '/articles?feed_id=3&read=false&limit=50'
+  server(
+    [seed, () => json(bootstrap)],
+    [feedPage, () => json(page())],
+    [feedUnread, () => json(page([article(23)]))],
+  )
+  await mount()
+  await see('Entry 70')
+  await click('[data-feed-id="3"]')
+  await see('up to date')
+  const trigger = container.querySelector<HTMLElement>('[aria-label^="Items shown:"]')!
+  await act(async () => {
+    trigger.focus()
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  })
+  const option = () =>
+    [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (node) => node.textContent === 'Unread only',
+    )
+  await waitForUi(() => expect(option()).toBeDefined())
+  await act(async () => option()!.click())
+  await see('Entry 23')
+  expect(container.textContent).not.toContain('Entry 70')
+  expect(paths).toEqual([seed, feedPage, feedUnread])
+})
+
+it('supersedes queued scopes without letting a departed request change the new view’s status', async () => {
+  const first = deferred()
+  server(
+    [seed, () => json(bootstrap)],
+    [feedPage, () => first.response],
+    [stars, () => json(page([article(13, { starred: true })]))],
+  )
+  await mount()
+  await see('Entry 70')
+  await click('[data-feed-id="3"]')
+  await waitForUi(() => expect(paths).toEqual([seed, feedPage]))
+  await click('[data-folder-id="1"]')
+  await clickButton('Starred')
+  await see('Loading matching items…')
+  await act(async () =>
+    first.respond(Response.json({ error: 'Departed failure' }, { status: 500 })),
+  )
+  await see('Entry 13')
+  expect(container.textContent).not.toContain('Departed failure')
+  expect(paths).toEqual([seed, feedPage, stars])
+})
+
+it('defers discovery while checking or reading a warm offline cache, then retries it on validated reconnect', async () => {
+  history.replaceState(null, '', '/?view=feed&nativeScope=3')
+  const { dbBootstrap } = await import('./db')
+  await dbBootstrap(undefined, bootstrap)
+  const second = deferred()
+  server(
+    [
+      replay,
+      () => {
+        throw new TypeError('Network error')
+      },
+    ],
+    [replay, () => second.response],
+    [feedPage, () => json(page([article(33)]))],
+  )
+  await mount()
+  await see('Offline · Read-only')
+  expect(container.textContent).toContain('Entry 70')
+  expect(container.textContent).not.toContain('Load more')
+  await click('[aria-label^="Refresh now"]')
+  await waitForUi(() => expect(paths).toEqual([replay, replay]))
+  await act(async () => second.respond(json(ready)))
+  await see('Entry 33')
+  expect(paths).toEqual([replay, replay, feedPage])
+})
+
+it.each(['feed', 'folder'])(
+  'replaces an invalid %s scope after validation without dropping its uncached deep link',
+  async (kind) => {
+    history.replaceState(null, '', `/?view=${kind}&nativeScope=999&nativeItem=24#top`)
+    const historyLength = history.length
+    server(
+      [seed, () => json(bootstrap)],
+      ['/articles/24', () => json({ ...article(24), content: '<p>Deep link body</p>' })],
+      [
+        '/articles/24/fulltext',
+        () => json({ html: '<p>Opened full body</p>', base_url: feed.url }),
+      ],
+    )
+    await mount()
+    await waitForUi(() =>
+      expect(container.querySelector('iframe')?.srcdoc).toContain('Opened full body'),
+    )
+    expect(`${location.search}${location.hash}`).toBe('?view=all&nativeItem=24#top')
+    expect(history.length).toBe(historyLength)
+    expect(paths).toEqual([seed, '/articles/24', '/articles/24/fulltext'])
+  },
+)
+
+it('does not discover a stamped scoped route invalidated by a cache rebuild at startup', async () => {
+  const { dbBootstrap, dbCheckpoint } = await import('./db')
+  await dbBootstrap(undefined, bootstrap)
+  history.replaceState(
+    { dripfeedNativeEpoch: (await dbCheckpoint())?.epoch },
+    '',
+    '/?view=feed&nativeScope=3',
+  )
+  server([replay, () => Response.json({}, { status: 409 })], [seed, () => json(bootstrap)])
+  await mount()
+  await see('Entry 70')
+  expect(location.search).toBe('?view=all')
+  expect(paths).toEqual([replay, seed])
+})

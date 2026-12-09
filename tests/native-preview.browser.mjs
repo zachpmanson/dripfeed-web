@@ -175,6 +175,10 @@ try {
   page.on('pageerror', (e) => errors.push(e.message))
   await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 45_000 })
   const reader = page.locator('article').last()
+  const newest = page.getByRole('list', { name: 'Items' }).getByText('Synthetic article 65', { exact: true })
+  await newest.waitFor()
+  assert.deepEqual(calls, ['GET /api/v1/bootstrap?recent=10'])
+  await newest.click()
   await reader.frameLocator('iframe').getByText('Fixture paragraph 65').waitFor()
   assert.deepEqual(calls, ['GET /api/v1/bootstrap?recent=10', 'GET /api/v1/articles/65'])
   await reader.frameLocator('iframe').getByText('Image caption').waitFor()
@@ -263,7 +267,7 @@ try {
   peer.setDefaultTimeout(10_000)
   peer.on('pageerror', (e) => errors.push(e.message))
   const beforeBulk = calls.length
-  await peer.goto(`${origin}/?view=feed&nativeScope=2&nativeItem=78`)
+  await peer.goto(`${origin}/?view=all&nativeItem=78`)
   await peer.frameLocator('iframe').getByText('Bulk paragraph 78').waitFor()
   await peer
     .locator('article')
@@ -470,7 +474,6 @@ try {
   await page.getByRole('radio', { name: 'List', exact: true }).click()
 
   await page.getByRole('button', { name: /^Starred/ }).click()
-  await page.getByRole('button', { name: 'Load more', exact: true }).click()
   await page
     .getByRole('list', { name: 'Items' })
     .getByText('Synthetic article 1', { exact: true })
@@ -481,7 +484,6 @@ try {
   assert.equal((await (await ctx.request.get(`${origin}/api/v1/articles/1`)).json()).starred, false)
 
   await page.getByRole('button', { name: /^All unread/ }).click()
-  await page.getByRole('button', { name: 'Load more', exact: true }).click()
   const oldUnread = page
     .getByRole('list', { name: 'Items' })
     .getByText('Synthetic article 2', { exact: true })

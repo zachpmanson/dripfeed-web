@@ -4,7 +4,6 @@ import { historyScope, updateArticle } from './api/native'
 import { dbCheckpoint, dbGetReaderSnapshot, type ReaderSnapshot } from './db'
 import {
   loadArticle,
-  loadHistory,
   loadFulltext,
   loadArticleImages,
   mutateNative,
@@ -20,6 +19,7 @@ import {
   retryAfterOnline,
   WAKE_THROTTLE_MS,
 } from './syncRetry'
+import useHistoryPaging from './hooks/useHistoryPaging'
 import type { NewsItem } from './api/types'
 import type { ShowMode, View } from './views'
 
@@ -43,10 +43,9 @@ export interface ReaderActions {
   setStar: (item: NewsItem, starred: boolean) => Promise<void>
 }
 
-export function useStore(view: View, showMode: ShowMode) {
+export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
   const [snapshot, setSnapshot] = useState(empty)
   const [resetCount, setResetCount] = useState(0)
-  const [loadingMore, setLoadingMore] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const authFailure = useSyncExternalStore(subscribeAuth, authStatus)
@@ -60,7 +59,6 @@ export function useStore(view: View, showMode: ShowMode) {
   const snapshotHints = useRef(new Set<Set<string>>())
   const readVersion = useRef(0)
   const lastError = useRef<string | null>(null)
-  const paging = useRef(false)
   const refreshing = useRef(false)
 
   const report = useCallback((reason: unknown) => {
@@ -254,21 +252,25 @@ export function useStore(view: View, showMode: ShowMode) {
     }
   }, [ensureSynced])
 
-  const scope = historyScope(view, showMode)
+  const scope = useMemo(() => historyScope(view, showMode), [view, showMode])
   const owner = snapshot.epoch
-  const loadMore = async () => {
-    if (paging.current || !owner || !canRequest()) return
-    paging.current = true
-    setLoadingMore(true)
-    try {
-      await loadHistory(owner, scope, canRequest)
-    } catch (e) {
-      report(e)
-    } finally {
-      paging.current = false
-      setLoadingMore(false)
-    }
-  }
+  const canPage = useCallback(() => epoch.current === owner && canRequest(), [canRequest, owner])
+  const historyPaging = useHistoryPaging({
+    epoch: owner,
+    scope,
+    before: snapshot.history.get(scope.key),
+    enabled:
+      mode === 'online' &&
+      !authFailure &&
+      owner === routeEpoch &&
+      (view.kind !== 'feed' || snapshot.feeds.some((feed) => feed.id === view.id)) &&
+      (view.kind !== 'folder' ||
+        (snapshot.folders.some((folder) => folder.id === view.id) &&
+          snapshot.feeds.some((feed) => feed.folderId === view.id))),
+    discover: view.kind !== 'all',
+    canRequest: canPage,
+    report,
+  })
 
   const mutate: RunMutation = useCallback(
     async (write) => {
@@ -312,16 +314,10 @@ export function useStore(view: View, showMode: ShowMode) {
     pool: snapshot.items,
     feeds: new Map(snapshot.feeds.map((feed) => [feed.id, feed])),
     folders: snapshot.folders,
-    moreServer:
-      mode === 'online' &&
-      snapshot.history.get(scope.key) !== null &&
-      (view.kind !== 'feed' || snapshot.feeds.some((feed) => feed.id === view.id)) &&
-      (view.kind !== 'folder' || snapshot.feeds.some((feed) => feed.folderId === view.id)),
+    ...historyPaging,
     error,
     authFailure,
     syncing,
-    loadingMore,
-    loadMore,
     actions,
     mutate,
   }
