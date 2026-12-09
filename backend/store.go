@@ -123,7 +123,9 @@ PRAGMA user_version = 1;
 // ownership is immutable; polling only inserts, and readers only update flags.
 const unreadTotalsMigration = `
 ALTER TABLE feeds ADD COLUMN unread_count INTEGER NOT NULL DEFAULT 0 CHECK (unread_count >= 0);
-UPDATE feeds SET unread_count = (SELECT count(*) FROM articles WHERE feed_id = feeds.id AND is_read = 0);
+UPDATE feeds SET unread_count = totals.unread
+FROM (SELECT feed_id, count(*) AS unread FROM articles WHERE is_read = 0 GROUP BY feed_id) AS totals
+WHERE feeds.id = totals.feed_id;
 CREATE TRIGGER articles_unread_insert AFTER INSERT ON articles WHEN NEW.is_read = 0 BEGIN
  UPDATE feeds SET unread_count = unread_count + 1 WHERE id = NEW.feed_id;
 END;
