@@ -98,6 +98,14 @@ describe('OPML export', () => {
     parseExport([grouped, grouped, ungrouped, ungrouped], [folder(7), folder(7)])
   })
 
+  it('preserves tabs and line breaks in title and folder attributes', () => {
+    const title = 'Feed\twith\nline\rbreaks'
+    const name = 'Folder\twith\nline\rbreaks'
+    const xml = parseExport([{ ...feed(1, 7), title }], [folder(7, name)])
+    expect(xml.querySelector('body > outline')?.getAttribute('title')).toBe(name)
+    expect(xml.querySelector('body > outline > outline')?.getAttribute('title')).toBe(title)
+  })
+
   it('produces a valid empty OPML document for empty input', () => {
     expect(parseExport([], []).querySelector('body')?.children).toHaveLength(0)
   })

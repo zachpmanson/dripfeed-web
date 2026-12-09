@@ -1,0 +1,246 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func opmlRequest(handler http.Handler, document string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest("POST", "/api/v1/import/opml", strings.NewReader(document))
+	r.Header.Set("Content-Type", "application/xml")
+	r.Header.Set("Origin", testOrigin)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w
+}
+
+func TestOPMLImportMergeAndReplay(t *testing.T) {
+	ctx := context.Background()
+	db := dbForTest(t, filepath.Join(t.TempDir(), "opml.sqlite"))
+	oldFolder, err := saveFolder(ctx, db, folder{Name: "Parent"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveFolder(ctx, db, folder{Name: "Parent"}); err != nil {
+		t.Fatal(err)
+	}
+	title := "Original"
+	oldFeed, err := saveFeed(ctx, db, 0, feedEdit{URL: rssURL, Title: &title})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := poller{db: db, now: func() time.Time { return time.Unix(1_800_000_000, 0) },
+		fetch: func(_ context.Context, raw string, _ validators) (fetched, error) {
+			if raw != rssURL {
+				t.Fatalf("unexpected poll: %s", raw)
+			}
+			u, _ := url.Parse(raw)
+			return fetched{Body: []byte(rssFixture), URL: u}, nil
+		}}
+	if err := p.once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	old, err := bootstrap(ctx, db, 1)
+	if err != nil || len(old.Articles) != 1 {
+		t.Fatalf("old bootstrap: %+v %v", old, err)
+	}
+	flag := true
+	originalArticle, err := updateArticle(ctx, db, old.Articles[0].ID, &flag, &flag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := bootstrap(ctx, db, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unexpected := func(context.Context, string, validators) (fetched, error) {
+		t.Fatal("import invoked a fetcher")
+		return fetched{}, nil
+	}
+	api := apiWithMedia(db, testOrigin, nil, unexpected, unexpected, unexpected)
+	// Includes the exact title/folder escaping used by the web exporter,
+	// plus nested, repeated, and empty folders common in other exports.
+	const document = `<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0"><head><title>Ignored</title></head><body>
+<outline text="Parent">
+  <outline text="Do not rename" xmlUrl="HTTPS://NEWS.EXAMPLE.ORG.:443/rss#old" />
+  <outline text="Parent feed" xmlUrl="https://news.example.org/parent" />
+  <outline text="Fallback" title="Child &amp; &lt;news&gt;&#9;&quot;x&quot;">
+    <outline text="Fallback title" title="News &amp; &lt;news&gt;&#10;&quot;x&quot; &apos;y&apos;" type="rss" xmlUrl="https://NEW.EXAMPLE.ORG.:443/feed?a=1&amp;b=2#drop" htmlUrl="https://ignore.example.org/" username="fixture" password="not-copied" />
+    <outline xmlUrl="https://127.0.0.1/feed" />
+  </outline>
+</outline>
+<outline text="Child &amp; &lt;news&gt;&#9;&quot;x&quot;"><outline xmlUrl="https://new.example.org/feed?a=1&amp;b=2" /></outline>
+<outline text="Empty" />
+<outline text="Note" type="note" />
+<outline type="rss" text="Missing feed URL" />
+<outline text="Root feed" xmlUrl="https://news.example.org/root" />
+</body></opml>`
+	want := opmlResult{FeedsAdded: 3, FoldersAdded: 2, DuplicateFeeds: 2, InvalidFeeds: 2, UnsupportedOutlines: 1}
+	w := opmlRequest(api, document)
+	var got opmlResult
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got != want {
+		t.Fatalf("import: %d %s, want %+v", w.Code, w.Body, want)
+	}
+	after, err := bootstrap(ctx, db, 10)
+	if err != nil || len(after.Folders) != 4 || len(after.Feeds) != 4 || !reflect.DeepEqual(after.Articles, before.Articles) {
+		t.Fatalf("merged bootstrap: %+v %v", after, err)
+	}
+	if !originalArticle.Read || !originalArticle.Starred || !reflect.DeepEqual(after.Feeds[0], before.Feeds[0]) ||
+		after.Feeds[0].ID != oldFeed.ID || after.Feeds[0].FolderID != nil || after.Feeds[0].Title != "Original" {
+		t.Fatalf("existing records changed: %+v", after)
+	}
+	child := after.Folders[2]
+	parentFeed, nestedFeed, rootFeed := after.Feeds[1], after.Feeds[2], after.Feeds[3]
+	if child.Name != "Child & <news>\t\"x\"" || after.Folders[3].Name != "Empty" ||
+		parentFeed.FolderID == nil || *parentFeed.FolderID != oldFolder.ID ||
+		nestedFeed.FolderID == nil || *nestedFeed.FolderID != child.ID || rootFeed.FolderID != nil ||
+		nestedFeed.Title != "News & <news>\n\"x\" 'y'" || nestedFeed.URL != "https://new.example.org/feed?a=1&b=2" ||
+		nestedFeed.LastChecked != nil || nestedFeed.SourceTitle != "" || nestedFeed.FullTextEnabled {
+		t.Fatalf("unexpected imported metadata: %+v", after)
+	}
+	var authRows, dueRows int
+	if err := db.QueryRow(`SELECT (SELECT count(*) FROM feed_credentials), (SELECT count(*) FROM feeds WHERE next_poll=0)`).Scan(&authRows, &dueRows); err != nil || authRows != 0 || dueRows != 3 {
+		t.Fatalf("credentials / poll queue: %d / %d (%v)", authRows, dueRows, err)
+	}
+	p1, err := changes(ctx, db, before.Cursor, 2)
+	if err != nil || len(p1.Changes) != 2 || !p1.HasMore || p1.Changes[0].Kind != "folder" || p1.Changes[1].Kind != "folder" {
+		t.Fatalf("folder change page: %+v %v", p1, err)
+	}
+	p2, err := changes(ctx, db, p1.Cursor, 10)
+	if err != nil || len(p2.Changes) != 3 || p2.HasMore || p2.Cursor != after.Cursor {
+		t.Fatalf("feed change page: %+v %v", p2, err)
+	}
+	for i, c := range p2.Changes {
+		if c.Kind != "feed" || c.Op != "upsert" || c.ID != after.Feeds[i+1].ID || strings.Contains(string(c.Record), "not-copied") {
+			t.Fatalf("feed event: %+v", c)
+		}
+	}
+	w = opmlRequest(api, document)
+	want.FeedsAdded, want.FoldersAdded, want.DuplicateFeeds = 0, 0, 5
+	last, err := bootstrap(ctx, db, 10)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got != want || err != nil || last.Cursor != after.Cursor {
+		t.Fatalf("repeat import: %d %s, cursor %d, error %v", w.Code, w.Body, last.Cursor, err)
+	}
+}
+
+func TestOPMLImportRejectsBadDocumentsWithoutWriting(t *testing.T) {
+	db := dbForTest(t, filepath.Join(t.TempDir(), "opml.sqlite"))
+	api := newAPI(db, testOrigin, nil)
+	const prefix = `<opml><body><outline text="would otherwise be created"/>`
+	const suffix = `</body></opml>`
+	for _, tc := range []struct{ name, body string }{
+		{"empty", ""},
+		{"missing body", `<opml><head/></opml>`},
+		{"duplicate body", prefix + `</body><body/></opml>`},
+		{"broken close", prefix + `</opml>`},
+		{"trailing root", prefix + suffix + `<opml/>`},
+		{"outside text", prefix + suffix + `&#32;`},
+		{"duplicate attr", prefix + `<outline text="a" text="b"/>` + suffix},
+		{"missing attr space", prefix + `<outline text="a"title="b"/>` + suffix},
+		{"unknown prefix", prefix + `<outline text="a" x:attr="b"/>` + suffix},
+		{"bad encoding", `<?xml version="1.0" encoding="iso-8859-1"?>` + prefix + suffix},
+		{"bad UTF-8", prefix + `<!--` + string([]byte{0xff}) + `-->` + suffix},
+		{"bad declaration", `<?xml version="1.0" garbage?>` + prefix + suffix},
+		{"stylesheet", `<?xml-stylesheet href="https://fixture.example.org/"?>` + prefix + suffix},
+		{"doctype", `<!DOCTYPE opml SYSTEM "https://fixture.example.org/opml.dtd">` + prefix + suffix},
+		{"entity", prefix + `<outline text="&external;"/>` + suffix},
+		{"include", prefix + `<outline type="include" url="https://fixture.example.org/"/>` + suffix},
+		{"link", prefix + `<outline type="link" url="https://fixture.example.org/"/>` + suffix},
+		{"xinclude", `<opml><head xmlns:x="http://www.w3.org/2001/XInclude"><x:include/></head><body/></opml>`},
+		{"xml base", prefix + `<outline xml:base="https://fixture.example.org/"/>` + suffix},
+		{"userinfo", prefix + `<outline xmlUrl="https://user:fixture-password@fixture.example.org/feed"/>` + suffix},
+		{"oversized", prefix + strings.Repeat(" ", maxOPMLBytes) + suffix},
+		{"deep", prefix + strings.Repeat(`<outline text="a">`, maxOPMLDepth) + strings.Repeat(`</outline>`, maxOPMLDepth) + suffix},
+		{"many outlines", prefix + strings.Repeat(`<outline text="a"/>`, maxOPMLOutlines) + suffix},
+		{"many tokens", prefix + strings.Repeat(`<!--x-->`, maxOPMLTokens) + suffix},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := opmlRequest(api, tc.body)
+			if w.Code != 400 || strings.Contains(w.Body.String(), "fixture") {
+				t.Fatalf("rejection: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+	s, err := bootstrap(context.Background(), db, 0)
+	if err != nil || s.Cursor != 0 || len(s.Feeds) != 0 || len(s.Folders) != 0 {
+		t.Fatalf("rejected inputs wrote: %+v %v", s, err)
+	}
+}
+
+func TestOPMLImportGates(t *testing.T) {
+	db := dbForTest(t, filepath.Join(t.TempDir(), "opml.sqlite"))
+	api := newAPI(db, testOrigin, nil)
+	for _, tc := range []struct {
+		header, value, suffix string
+		status                int
+	}{
+		{"Origin", "https://untrusted.example.org", "", 403},
+		{"Sec-Fetch-Site", "same-site", "", 403},
+		{"Content-Type", "text/plain", "", 400},
+		{"Content-Encoding", "gzip", "", 400},
+		{"Content-Type", "application/xml", "?token=fixture", 400},
+	} {
+		r := httptest.NewRequest("POST", "/api/v1/import/opml"+tc.suffix, strings.NewReader(`<opml><body><outline text="a"/></body></opml>`))
+		r.Header.Set("Content-Type", "application/xml")
+		r.Header.Set(tc.header, tc.value)
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("%+v: got %d %s", tc, w.Code, w.Body)
+		}
+	}
+	s, err := bootstrap(context.Background(), db, 0)
+	if err != nil || s.Cursor != 0 {
+		t.Fatalf("gated requests wrote: %+v %v", s, err)
+	}
+}
+
+func TestOPMLImportCatalogLimitsRollBackRowsAndEvents(t *testing.T) {
+	for _, table := range []string{"folders", "feeds"} {
+		t.Run(table, func(t *testing.T) {
+			ctx := context.Background()
+			db := dbForTest(t, filepath.Join(t.TempDir(), "opml.sqlite"))
+			if err := transact(ctx, db, func(tx *sql.Tx) error {
+				for i := 0; i < catalogLimit-1; i++ {
+					query, value := `INSERT INTO folders(name) VALUES (?)`, fmt.Sprintf("Folder %d", i)
+					if table == "feeds" {
+						query, value = `INSERT INTO feeds(url) VALUES (?)`, fmt.Sprintf("https://news.example.org/feed/%d", i)
+					}
+					if _, err := tx.ExecContext(ctx, query, value); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := bootstrap(ctx, db, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := opmlRequest(newAPI(db, testOrigin, nil), `<opml><body>
+<outline text="A"><outline xmlUrl="https://news.example.org/new1"/></outline>
+<outline text="B"><outline xmlUrl="https://news.example.org/new2"/></outline>
+</body></opml>`)
+			if w.Code != 409 || !strings.Contains(w.Body.String(), "nothing was imported") {
+				t.Fatalf("limit: %d %s", w.Code, w.Body)
+			}
+			after, err := bootstrap(ctx, db, 0)
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("cap changed the catalog or cursor: %+v %v", after, err)
+			}
+		})
+	}
+}

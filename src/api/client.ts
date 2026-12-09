@@ -44,6 +44,20 @@ export async function request<T>(
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<T> {
+  return sendJSON<T>(path, method, JSON.stringify(body), 'application/json', signal)
+}
+
+export function postXml<T>(path: string, body: Blob): Promise<T> {
+  return sendJSON<T>(path, 'POST', body, 'application/xml')
+}
+
+async function sendJSON<T>(
+  path: string,
+  method: string,
+  body: BodyInit | undefined,
+  contentType: string,
+  signal?: AbortSignal,
+): Promise<T> {
   const response = await apiResponse(path, {
     method,
     signal,
@@ -54,11 +68,8 @@ export async function request<T>(
     headers:
       body === undefined
         ? { Accept: 'application/json' }
-        : {
-            Accept: 'application/json',
-            'Content-Type': 'application/json',
-          },
-    body: body === undefined ? undefined : JSON.stringify(body),
+        : { Accept: 'application/json', 'Content-Type': contentType },
+    body,
   })
   if (!response.ok) {
     const problem = await response.json().catch(() => null)

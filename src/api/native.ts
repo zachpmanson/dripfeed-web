@@ -1,4 +1,4 @@
-import { API_PREFIX, request, requestPlayback } from './client'
+import { API_PREFIX, postXml, request, requestPlayback } from './client'
 import type { View, ShowMode } from '../views'
 
 export interface FolderRecord {
@@ -237,3 +237,19 @@ export const createFolder = (name: string) => request<FolderRecord>('/folders', 
 export const renameFolder = (id: number, name: string) =>
   request<FolderRecord>(`/folders/${id}`, 'PATCH', { name })
 export const deleteFolder = (id: number) => request<void>(`/folders/${id}`, 'DELETE')
+
+const opmlCounts = [
+  'feeds_added',
+  'folders_added',
+  'duplicate_feeds',
+  'invalid_feeds',
+  'unsupported_outlines',
+] as const
+
+export async function importOpml(file: File) {
+  const result = await postXml<unknown>('/import/opml', file)
+  if (!isRecord(result) || !opmlCounts.every((key) => isCursor(result[key]))) {
+    throw new Error('Invalid OPML import response.')
+  }
+  return result as Record<(typeof opmlCounts)[number], number>
+}

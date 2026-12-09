@@ -39,6 +39,31 @@ it('serializes feed credentials only in the create body without changing browser
   }
 })
 
+it('posts an OPML file as raw XML on the same-origin API and validates summary counts', async () => {
+  const counts = {
+    feeds_added: 1,
+    folders_added: 0,
+    duplicate_feeds: 2,
+    invalid_feeds: 0,
+    unsupported_outlines: 0,
+  }
+  const fake = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(counts))
+    .mockResolvedValueOnce(Response.json({ ...counts, invalid_feeds: -1 }))
+  vi.stubGlobal('fetch', fake)
+  const { importOpml } = await import('./native')
+  const file = new File(['<opml><body/></opml>'], 'fixture.opml')
+  await expect(importOpml(file)).resolves.toEqual(counts)
+  const [path, init] = fake.mock.calls[0]
+  expect(path).toBe('/api/v1/import/opml')
+  expect(init).toMatchObject({ method: 'POST', credentials: 'same-origin', redirect: 'manual' })
+  expect(init?.body).toBe(file)
+  expect(new Headers(init?.headers).get('Content-Type')).toBe('application/xml')
+  expect(new Headers(init?.headers).has('Authorization')).toBe(false)
+  await expect(importOpml(file)).rejects.toThrow('Invalid OPML import response.')
+})
+
 it('treats Caddy 401 differently from API conflict and stops API retries until reload', async () => {
   const fake = vi
     .fn<typeof fetch>()

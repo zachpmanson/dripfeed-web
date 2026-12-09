@@ -2,10 +2,33 @@
 
 A Vite/React RSS reader for the [native Go + SQLite API](backend/README.md). It
 uses only the same-origin `/api/v1` API. Keep this preview on its own origin and
-point it at a separate SQLite file. **There is no automatic migration** of
-Nextcloud logins, subscriptions, articles, ratings, or read/star state. Use the
-old reader to export subscriptions for reference and add the desired feeds here.
-The preview can export native subscriptions and folders as OPML; it cannot import OPML.
+point it at a separate SQLite file. **There is no live Nextcloud integration or
+migration of logins, articles, ratings, or read/star state.** To bring over
+subscriptions and folders, export an OPML file from your old reader.
+
+## Import and export OPML
+
+In **Settings**, choose a local **OPML file** and select **Import OPML**. It
+merges subscriptions and folders; it does not replace your catalog. Existing
+feeds and the first occurrence of each normalized URL win without being moved
+or renamed. The result reports additions and skips. **Export OPML** downloads
+native subscriptions and folders, including empty folders.
+
+Dripfeed folders are flat. Each named OPML folder becomes a top-level folder
+and feeds go in their nearest supported named folder, or at the root if there
+is none. Identical folder names (case-sensitive, after trimming) merge, even
+across different OPML branches. An existing exact name is reused; if several
+exist, the oldest is used. Feed `title` takes precedence over `text` when
+nonblank. No article or authentication fields are copied.
+
+Only UTF-8 files up to 1 MiB are supported. Malformed files, XML directives
+(including DOCTYPE), external includes/links, and explicit URL usernames or
+passwords are rejected. Invalid feed addresses and unsupported outlines are
+skipped. An import that would exceed the 128-feed or 128-folder catalog limit
+adds nothing. Nothing is fetched during import; subscribed URLs are queued
+for the normal poller. **Remove secret tokens from URL paths and queries
+before importing:** they are part of the URL and can appear in exports, the
+native API, and its change log. Import is unavailable in offline/read-only mode.
 
 ## Local startup
 

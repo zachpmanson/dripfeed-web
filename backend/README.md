@@ -25,7 +25,7 @@ curl http://127.0.0.1:8787/api/v1/bootstrap
 
 ## HTTP API
 
-Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated integers; dates are UTC Unix seconds or `null`. Database writes are explicit (no toggles or GET mutations). `POST` and `PATCH` require a single JSON object (`Content-Type: application/json`, up to 8 KiB); unknown/duplicate fields are rejected. `DELETE` accepts no body. Success is `200`, `201` (create), or `204` (no content). Matched route errors use `{"error":"…"}` with `400`, `403`, `404`, `409`, `422`, `500`, or `503`. Unmatched paths and methods use plain-text `404`/`405`.
+Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated integers; dates are UTC Unix seconds or `null`. Database writes are explicit (no toggles or GET mutations). Except for OPML import, `POST` and `PATCH` require a single JSON object (`Content-Type: application/json`, up to 8 KiB); unknown/duplicate fields are rejected. `DELETE` accepts no body. Success is `200`, `201` (create), or `204` (no content). Matched route errors use `{"error":"…"}` with `400`, `403`, `404`, `409`, `422`, `500`, or `503`. Unmatched paths and methods use plain-text `404`/`405`.
 
 | Route | Contract |
 |---|---|
@@ -33,6 +33,7 @@ Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated int
 | `GET /feeds/{id}/icon?revision=N` | Generated PNG/JPEG for a feed-declared icon. Requires `Sec-Fetch-Site: same-origin` or a matching `Origin`, and rejects conflicting headers. Missing, stale, blocked, or unsupported icons return `404`; a saturated server may return `503`. Feed metadata includes the optional `icon_revision`, not the publisher URL. |
 | `POST /folders`, `PATCH /folders/{id}` | Body `{"name":"Reading"}`. Folders are flat. |
 | `DELETE /folders/{id}` | Empty folders only; move or delete their feeds first (`409` otherwise). |
+| `POST /import/opml` | Raw UTF-8 OPML (`Content-Type: application/xml`), up to 1 MiB, no query or content encoding. Atomically merges folders and subscriptions; see below. |
 | `POST /feeds` | `{"url":"https://…","title":"Optional override","folder_id":null}`. Only `url` is required. An optional write-only `credentials` pair is described below. No query parameters. The feed is queued, not fetched on the request. URL is immutable; duplicate normalized URLs return `409`. |
 | `PATCH /feeds/{id}` | Set `title` (empty uses `source_title`) and/or `folder_id` (`null` moves to root). Set `full_text_enabled` to opt in to extraction on explicit reader opens (default `false`; also accepted on create). Feed data includes `source_title`, `last_checked`, `last_success` and `poll_error` (empty on success). |
 | `DELETE /feeds/{id}` | Deletes the subscription and all its articles. |
@@ -53,6 +54,39 @@ Article metadata may include `excerpt` (up to 480 Unicode code points plus a tru
 For sync, bootstrap into a new/cleared local cache. Apply changes in `seq` order: `{seq,kind,id,op,record}` with kind `folder`, `feed`, or `article`; `upsert` replaces metadata by ID, `delete` omits `record`. A feed tombstone **also removes all cached articles for that feed**; there are no individual tombstones for that cascade. A `feed_read` event has `op: "upsert"`, the feed ID in `id`, and `record: {id, max_article_id}`. It marks only cached articles of that feed with IDs up to and including `max_article_id` read, without changing stars/bodies or adding cache rows. A later article upsert still wins. Apply records and save the returned `cursor` together, repeat immediately if `has_more`, otherwise poll from that cursor later. An empty page echoes `after`. A cursor ahead of the latest sequence returns `409`: discard the cache and bootstrap again. A restore that overlaps sequence numbers cannot be detected by that check; re-bootstrap after any reset or restore. The log currently has no pruning, and deleting a feed does not purge earlier metadata from it.
 
 Use the new API and web bundle [as a pair](../README.md#local-startup) on the preview origin; older bundles ignore `feed_read`, and older APIs do not provide totals. For the web preview, close all preview tabs **before** switching, restoring, or resetting the database, then clear the preview origin's native IndexedDB cache before reopening. Leaving tabs open during a database change is unsupported. Cursor-ahead `409` still triggers rebootstrap where detectable. A server generation precondition (especially for writes) is desirable before production; it is not part of this preview protocol.
+
+## OPML import
+
+`POST /api/v1/import/opml` uses the standard origin and Fetch Metadata write
+checks. It accepts a UTF-8 XML document (optional BOM and XML 1.0 declaration)
+with an unqualified `opml` root, optional `head`, and one `body` of `outline`
+elements. The document is limited to 1 MiB, 32 XML levels, 32 attributes per
+element, 8,192 XML tokens, and 1,024 body outlines. DOCTYPE, other XML directives,
+other processing instructions, `xml:base`, XInclude, and external `include` or
+`link` outlines are rejected. No entities beyond XML's predefined and numeric
+references are resolved. The importer never resolves DNS or fetches URLs.
+
+An outline with `xmlUrl` is a subscription; URLs use the standard feed
+validator and normalization. Explicit URL userinfo rejects the file; other
+invalid feed URLs and `rss`/`atom` outlines without one are counted as skips.
+A named outline without `xmlUrl` or a link URL, with no type or `type="folder"`,
+becomes a flat folder even if empty. Use nonblank `title` before `text`; trim
+folder names (1–200 UTF-8 bytes). Each subscription goes in its nearest valid
+named ancestor, or the root. Unsupported or nameless outlines are counted as
+skips and do not create a folder. Same exact folder names merge; the lowest
+existing ID wins. Feed titles are stored up to 200 UTF-8 bytes. Missing titles
+and titles that equal the normalized URL use the normal feed-title fallback.
+`htmlUrl`, head metadata, authentication fields, article content, and read/star
+state are not imported. Remove tokens from feed URL paths and queries first;
+those components are not redacted and may be stored and exported.
+
+The first valid occurrence of a normalized URL wins unless it is already
+subscribed. Duplicates leave existing feeds (and their article history, state,
+folder, title, and credentials) untouched. The response is `200` with integer
+counts `feeds_added`, `folders_added`, `duplicate_feeds`, `invalid_feeds`, and
+`unsupported_outlines`. A `400` document error or `409` catalog-limit conflict
+writes nothing, including no change events. New folders and feeds emit standard
+upserts in the same transaction; the normal poller picks up subscriptions later.
 
 ## Password-protected RSS
 

@@ -288,6 +288,7 @@ export default function App() {
         <SettingsModal
           feeds={[...store.feeds.values()]}
           folders={store.folders}
+          mutate={offline ? undefined : store.mutate}
           uiTheme={uiTheme}
           articleCssMode={articleCssMode}
           articleCss={articleCss}

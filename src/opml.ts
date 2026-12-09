@@ -1,7 +1,7 @@
 import type { NewsFeed, NewsFolder } from './api/types'
 
 function escapeXml(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => {
+  return value.replace(/[&<>"'\t\n\r]/g, (char) => {
     switch (char) {
       case '&':
         return '&amp;'
@@ -13,6 +13,13 @@ function escapeXml(value: string): string {
         return '&quot;'
       case "'":
         return '&apos;'
+      // Raw attribute whitespace is normalized by XML parsers.
+      case '\t':
+        return '&#9;'
+      case '\n':
+        return '&#10;'
+      case '\r':
+        return '&#13;'
       default:
         return char
     }

@@ -1,5 +1,5 @@
 import { Checkbox } from '@base-ui/react/checkbox'
-import { useId } from 'react'
+import { useId, useLayoutEffect, useRef } from 'react'
 import { IconExternalLink, IconX, IconCheck } from '@tabler/icons-react'
 import type { ThemeSetting, ArticleCssMode } from '../../theme'
 import { GIT_SHA, REPO_URL, deployLabel } from '../../version'
@@ -7,10 +7,13 @@ import { BaseDialog as Dialog } from '../ui/BaseDialog'
 import { Seg } from '../ui/Seg'
 import type { NewsFeed, NewsFolder } from '../../api/types'
 import { downloadOpml } from '../../opml'
+import type { RunMutation } from '../../store'
+import { OpmlImport } from './OpmlImport'
 
 interface Props {
   feeds: NewsFeed[]
   folders: NewsFolder[]
+  mutate?: RunMutation
   uiTheme: ThemeSetting
   articleCssMode: ArticleCssMode
   articleCss: string
@@ -29,6 +32,7 @@ interface Props {
 export function SettingsModal({
   feeds,
   folders,
+  mutate,
   uiTheme,
   articleCssMode,
   articleCss,
@@ -48,13 +52,28 @@ export function SettingsModal({
   const cssHintId = useId()
   const boilerplateHintId = useId()
   const customOpen = articleCssMode === 'custom'
+  const open = useRef(false)
+  useLayoutEffect(() => {
+    open.current = true
+    return () => {
+      open.current = false
+    }
+  }, [])
+  const close = () => {
+    open.current = false
+    onClose()
+  }
   return (
-    <Dialog labelledBy={titleId} onClose={onClose}>
+    <Dialog
+      labelledBy={titleId}
+      onClose={close}
+      className="modal max-h-[calc(100dvh-2rem)] max-w-[calc(100vw-2rem)] overflow-y-auto"
+    >
       <div className="modal-head">
         <span id={titleId} className="muted">
           Settings
         </span>
-        <button className="icon-btn" onClick={onClose} aria-label="close">
+        <button className="icon-btn" onClick={close} aria-label="close">
           <IconX className="btn-icon" aria-hidden="true" />
         </button>
       </div>
@@ -173,6 +192,11 @@ export function SettingsModal({
         <div className="setting-row">
           <button onClick={() => downloadOpml(feeds, folders)}>Export OPML</button>
         </div>
+        {mutate ? (
+          <OpmlImport mutate={mutate} isOpen={() => open.current} />
+        ) : (
+          <p className="m-0 text-sm text-app-muted">Connect to Dripfeed to import OPML.</p>
+        )}
       </div>
     </Dialog>
   )

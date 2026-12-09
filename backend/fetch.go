@@ -21,12 +21,17 @@ const (
 	maxFeedBody = 2 << 20
 )
 
+var errFeedURLUserinfo = errors.New("expected an HTTP(S) feed URL without credentials")
+
 func feedURL(raw string) (*url.URL, error) {
 	if raw == "" || len(raw) > maxFeedURL {
 		return nil, errors.New("feed URL must be 1–2048 bytes")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Opaque != "" || u.User != nil {
+	if err == nil && u.User != nil {
+		return nil, errFeedURLUserinfo
+	}
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Opaque != "" {
 		return nil, errors.New("expected an HTTP(S) feed URL without credentials")
 	}
 	host := strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")

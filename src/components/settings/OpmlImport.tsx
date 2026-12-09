@@ -1,0 +1,108 @@
+import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { ApiError } from '../../api/client'
+import { importOpml } from '../../api/native'
+import type { RunMutation } from '../../store'
+
+const maxFileBytes = 1 << 20
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
+
+export function OpmlImport({ mutate, isOpen }: { mutate: RunMutation; isOpen: () => boolean }) {
+  const fileId = useId()
+  const hintId = useId()
+  const input = useRef<HTMLInputElement>(null)
+  const mounted = useRef(false)
+  const pending = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [status, setStatus] = useState('')
+  const [error, setError] = useState('')
+
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const owns = () => mounted.current && isOpen()
+    if (!owns() || pending.current) return
+    const file = input.current?.files?.[0]
+    if (!file || !input.current) return
+    input.current.value = ''
+    setStatus('')
+    setError('')
+    if (file.size === 0 || file.size > maxFileBytes) {
+      setError('Choose a non-empty OPML file of at most 1 MiB.')
+      return
+    }
+    pending.current = true
+    setBusy(true)
+    setStatus('Importing OPML…')
+    let sent = false
+    try {
+      let result: Awaited<ReturnType<typeof importOpml>> | undefined
+      await mutate(async () => {
+        // Closing Settings or losing write access cancels a queued upload,
+        // but does not cancel or retry a POST that has already started.
+        if (!owns()) return
+        sent = true
+        result = await importOpml(file)
+      })
+      if (!owns() || !result) return
+      const { feeds_added, folders_added, duplicate_feeds, invalid_feeds, unsupported_outlines } =
+        result
+      setStatus(
+        `Import complete. Added ${count(feeds_added, 'feed')} and ${count(folders_added, 'folder')}. ` +
+          `Skipped ${count(duplicate_feeds, 'duplicate feed')}, ${count(invalid_feeds, 'invalid feed')}, ` +
+          `and ${count(unsupported_outlines, 'unsupported outline')}.`,
+      )
+    } catch (reason) {
+      if (!owns()) return
+      setStatus('')
+      setError(
+        sent && reason instanceof ApiError && (reason.status === 400 || reason.status === 409)
+          ? `Import failed. ${reason.message}`
+          : sent
+            ? 'Could not confirm the import. Refresh to check your subscriptions before retrying.'
+            : 'Could not start import. Refresh and try again.',
+      )
+    } finally {
+      pending.current = false
+      if (owns()) setBusy(false)
+    }
+  }
+
+  return (
+    <form onSubmit={submit} className="flex min-w-0 flex-col items-start gap-2">
+      <label htmlFor={fileId} className="setting-label">
+        OPML file
+      </label>
+      <p id={hintId} className="m-0 text-xs text-app-muted">
+        Merges subscriptions and folders only. Remove secret tokens from feed URLs before importing.
+        No articles, read/star state, or passwords are imported. Maximum 1 MiB.
+      </p>
+      <input
+        id={fileId}
+        ref={input}
+        type="file"
+        accept=".opml,.xml,text/x-opml,text/xml,application/xml"
+        aria-describedby={hintId}
+        className="w-full min-w-0 text-sm"
+        required
+        disabled={busy}
+      />
+      <button type="submit" disabled={busy}>
+        Import OPML
+      </button>
+      <div role="status" className="text-sm">
+        {status}
+      </div>
+      {error && (
+        <div role="alert" className="error">
+          {error}
+        </div>
+      )}
+    </form>
+  )
+}
