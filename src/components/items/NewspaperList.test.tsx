@@ -1172,11 +1172,27 @@ it('loads opted-in thumbnail blobs only for near eligible cards, with two reques
     referrerPolicy: 'no-referrer',
     cache: 'no-store',
   })
+  const started = new Set(request.mock.calls.map(([path]) => path))
+  const queued = [...observer.targets].find((node) => {
+    const id = node.closest('li')?.querySelector('[data-story-id]')?.getAttribute('data-story-id')
+    return id && !started.has(`/api/v1/articles/${id}/thumbnail`)
+  })!
+  expect(queued).toBeDefined()
+  const bounds = pane().getBoundingClientRect()
+  Object.defineProperty(queued, 'getBoundingClientRect', {
+    configurable: true,
+    value: () => new DOMRect(bounds.left, bounds.top - 700, 1, 1),
+  })
+  // The previous observer entry says near, but its exit hasn't arrived when
+  // the first request frees a slot. Do not start the now-distant request.
   await act(async () =>
     respond.get(first)!(
       new Response('synthetic raster', { headers: { 'Content-Type': 'image/png' } }),
     ),
   )
+  expect(request).toHaveBeenCalledTimes(2)
+  Reflect.deleteProperty(queued, 'getBoundingClientRect')
+  await act(async () => observer.intersect())
   expect(request).toHaveBeenCalledTimes(3)
   const img = host.querySelector('.newspaper-lead img')!
   expect(img.getAttribute('src')).toBe('blob:local-fixture')

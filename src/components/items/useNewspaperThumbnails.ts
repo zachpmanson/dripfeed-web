@@ -3,6 +3,7 @@ import { fetchArticleThumbnail } from '../../api/native'
 
 const PARALLEL = 2
 const VIEW_BUDGET = 64
+const NEAR_MARGIN = 160
 
 type Update = (blob: Blob) => void
 export type ObserveThumbnail = (node: HTMLElement, id: number, show: Update) => () => void
@@ -42,10 +43,20 @@ export default function useNewspaperThumbnails(
     const targets = new Map<Element, Target>()
     let alive = true
     function pump() {
-      if (!alive || !available()) return
+      if (!alive || !available() || !root || view.running >= PARALLEL) return
+      const bounds = root.getBoundingClientRect()
       for (const [node, target] of targets) {
         if (view.running >= PARALLEL || view.results.size >= VIEW_BUDGET) break
-        if (!target.near || !root?.contains(node) || view.results.has(target.id)) continue
+        if (!target.near || !root.contains(node) || view.results.has(target.id)) continue
+        // A request may finish before the observer reports that a card left.
+        const rect = node.getBoundingClientRect()
+        if (
+          rect.bottom < bounds.top - NEAR_MARGIN ||
+          rect.top > bounds.bottom + NEAR_MARGIN ||
+          rect.right < bounds.left ||
+          rect.left > bounds.right
+        )
+          continue
         const work = new AbortController()
         target.work = work
         view.running++
@@ -83,7 +94,7 @@ export default function useNewspaperThumbnails(
         }
         pump()
       },
-      { root, rootMargin: '160px 0px' },
+      { root, rootMargin: `${NEAR_MARGIN}px 0px` },
     )
     resume.current = pump
     register.current = (node, id, show) => {
