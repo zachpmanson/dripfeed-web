@@ -3,6 +3,7 @@ import { IconChevronDown } from '@tabler/icons-react'
 import type { NewsFolder, NewsFeed, NewsItem } from '../../api/types'
 import { starredCount } from '../../selectors'
 import type { FeedMenuOptions } from './FeedContextMenu'
+import { FeedSettingsModal } from './FeedSettingsModal'
 import { AddModal } from './AddModal'
 import FeedRow from './FeedRow'
 import FolderSection from './FolderSection'
@@ -60,6 +61,8 @@ export function Sidebar({
   })
 
   const [addRequest, setAddRequest] = useState<{ folderId: number } | null>(null)
+  const [settingsRequest, setSettingsRequest] = useState<{ feedId: number } | null>(null)
+  const settingsFeed = settingsRequest && feeds.get(settingsRequest.feedId)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
   // Reveal a feed the reader's header jumped to: expand its folder if it's
@@ -106,6 +109,7 @@ export function Sidebar({
   const menu: FeedMenuOptions = {
     folders,
     mutate,
+    onSettings: (feedId) => setSettingsRequest({ feedId }),
   }
 
   return (
@@ -202,6 +206,16 @@ export function Sidebar({
           </div>
         )}
       </div>
+      {settingsRequest && settingsFeed && (
+        <FeedSettingsModal
+          key={settingsFeed.id}
+          feed={settingsFeed}
+          mutate={mutate}
+          onClose={() =>
+            setSettingsRequest((current) => (current === settingsRequest ? null : current))
+          }
+        />
+      )}
       {addRequest !== null && (
         <AddModal
           folders={folders}

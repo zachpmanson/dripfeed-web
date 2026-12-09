@@ -499,3 +499,40 @@ it('uses invalid preferences as list and tolerates storage that throws', async (
   expect(newspaper()).not.toBeNull()
   storage.mockRestore()
 })
+
+it('auto-attempts once per explicit open, never for implicit previews, and ignores a previous reader', async () => {
+  const store = mocks.store!
+  store.feeds.get(1)!.fullTextEnabled = true
+  const pending = new Map<number, (html: string) => void>()
+  const fetcher = vi.fn((id: number) => new Promise<string>((done) => pending.set(id, done)))
+  store.actions.openFulltext = fetcher
+  const select = async (id: number) => {
+    await act(async () => {
+      window.history.pushState(null, '', `/?view=all&nativeItem=${id}`)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+  }
+  const frame = () => container.querySelector('iframe')!.srcdoc
+  await render()
+  expect(frame()).toContain('Safe excerpt')
+  expect(fetcher).not.toHaveBeenCalled()
+  await select(120)
+  expect(fetcher).toHaveBeenCalledExactlyOnceWith(120, true)
+  expect(frame()).toContain('Safe excerpt')
+  // Sync republishes flags without constituting a new open.
+  store.pool = store.pool.map((story) => ({ ...story, starred: true }))
+  await render()
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  await select(119)
+  expect(fetcher).toHaveBeenLastCalledWith(119, true)
+  await act(async () => pending.get(120)!('<p>Stale result</p>'))
+  expect(frame()).not.toContain('Stale result')
+  await act(async () => pending.get(119)!('<p>Current full article</p>'))
+  expect(frame()).toContain('Current full article')
+  // A cache rebuild discards even the already resolved alternate body.
+  store.epoch = 'new epoch'
+  store.resetCount++
+  await render()
+  expect(frame()).not.toContain('Current full article')
+  expect(fetcher).toHaveBeenCalledTimes(2)
+})

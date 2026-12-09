@@ -24,6 +24,7 @@ export interface NewsFeed {
   title: string
   folderId: number | null
   pollError?: string
+  fullTextEnabled?: boolean
   unreadCount: number // server total at the last caught-up sync
   faviconLink?: string | null
   link?: string | null

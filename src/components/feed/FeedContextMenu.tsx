@@ -9,6 +9,7 @@ import { copyText } from '../../utils'
 export interface FeedMenuOptions {
   folders: NewsFolder[]
   mutate: RunMutation
+  onSettings?: (feedId: number) => void
 }
 
 let latestOpening = 0
@@ -94,6 +95,7 @@ function FeedMenuItems({
   feed,
   folders,
   mutate,
+  onSettings,
   onClose,
 }: FeedMenuOptions & { feed: NewsFeed; onClose: () => void }) {
   const [busy, setBusy] = useState(false)
@@ -218,6 +220,19 @@ function FeedMenuItems({
           onClick={() => window.open(feed.link!, '_blank', 'noopener')}
         >
           Open website <IconExternalLink className="menu-icon" aria-hidden="true" />
+        </ContextMenu.Item>
+      )}
+      {onSettings && (
+        <ContextMenu.Item
+          className="ctx-item"
+          disabled={busy}
+          closeOnClick={false}
+          onClick={() => {
+            onSettings(feed.id)
+            onClose()
+          }}
+        >
+          Feed settings…
         </ContextMenu.Item>
       )}
       <ContextMenu.Item

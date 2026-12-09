@@ -567,3 +567,94 @@ it('upgrades native preview metadata and bookmarks without retaining old unbound
   })
   expect(snapshot.items[0].contentLoaded).toBeUndefined()
 })
+
+it('loads sanitized fulltext outside the mirror queue and preserves the cached feed excerpt and flags', async () => {
+  const { loadFulltext, loadArticle, mutateNative, syncNative } = await import('./store')
+  const { dbCheckpoint, dbGetReaderSnapshot } = await import('./db')
+  const { updateArticle } = await import('./api/native')
+  let release!: () => void
+  let notifyStarted!: () => void
+  const started = new Promise<void>((resolve) => (notifyStarted = resolve))
+  const pending = new Promise<void>((resolve) => (release = resolve))
+  const updated = article(70, { read: true, starred: true })
+  const server = stubServer(
+    snapshotStep,
+    { path: '/articles/70', data: { ...article(70), content: '<p>Feed version</p>' } },
+    {
+      path: '/articles/70/fulltext',
+      method: 'POST',
+      body: {},
+      data: {
+        html: '<base href="https://ignored.invalid/"><p>Full prose with <a href="related">related reading</a></p><img src="https://image.invalid/" alt="Caption"><script>script text</script>',
+        base_url: 'https://fixture.invalid/final/story',
+      },
+      beforeResponse: async () => {
+        notifyStarted()
+        await pending
+      },
+    },
+    replayStep(4),
+    { path: '/articles/70', method: 'PATCH', body: { read: true, starred: true }, data: updated },
+    replayStep(4, {
+      cursor: 5,
+      has_more: false,
+      changes: [{ seq: 5, kind: 'article', op: 'upsert', id: 70, record: updated }],
+    }),
+  )
+  await syncNative()
+  const { epoch } = (await dbCheckpoint())!
+  await loadArticle(epoch, 70)
+  expect(await loadFulltext(epoch, 70, true)).toBeNull() // absent historical default
+  const result = loadFulltext(epoch, 70, false)
+  await started
+  await mutateNative(epoch, () => updateArticle(70, { read: true, starred: true }), vi.fn())
+  release()
+  const body = await result
+  expect(body).toContain('href="https://fixture.invalid/final/related"')
+  expect(body).toContain('Caption')
+  expect(body).not.toMatch(/<(img|script|base)|script text/)
+  expect(await dbGetReaderSnapshot()).toMatchObject({
+    feeds: [{ fullTextEnabled: false }],
+    items: [{ id: 70, starred: true, unread: false, body: '<p>Feed version</p>' }],
+  })
+  server.done()
+})
+
+it.each(['epoch', 'feed deleted', 'disabled'] as const)(
+  'ignores a fulltext response after cache change: %s',
+  async (reason) => {
+    const { loadFulltext } = await import('./store')
+    const { dbBootstrap, dbCheckpoint, dbApplyChanges } = await import('./db')
+    const enabled = { ...feed, full_text_enabled: true }
+    await dbBootstrap(undefined, { ...bootstrap, feeds: [enabled] })
+    const checkpoint = (await dbCheckpoint())!
+    const server = stubServer({
+      path: '/articles/70/fulltext',
+      method: 'POST',
+      data: { html: '<p>Old publisher result</p>', base_url: article(70).url },
+      beforeResponse: async () => {
+        if (reason === 'epoch') {
+          await dbBootstrap(checkpoint, { ...bootstrap, feeds: [enabled] })
+        } else {
+          await dbApplyChanges(checkpoint, {
+            cursor: 5,
+            has_more: false,
+            changes: [
+              reason === 'feed deleted'
+                ? { seq: 5, kind: 'feed', op: 'delete', id: feed.id }
+                : {
+                    seq: 5,
+                    kind: 'feed',
+                    op: 'upsert',
+                    id: feed.id,
+                    record: { ...feed, full_text_enabled: false },
+                  },
+            ],
+          })
+        }
+      },
+    })
+    expect(await loadFulltext(checkpoint.epoch, 70, true)).toBeNull()
+    server.done()
+  },
+)

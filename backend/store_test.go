@@ -7,6 +7,31 @@ import (
 	"testing"
 )
 
+func TestFulltextMigrationFromUnreadPreview(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v2.sqlite")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	if _, err := old.Exec(schema + unreadTotalsMigration + `
+INSERT INTO feeds(url) VALUES ('https://old.invalid/rss');
+INSERT INTO articles(feed_id,item_key,title,url,content) VALUES (1,'unread','Unread','','old body');
+INSERT INTO changes(seq,kind,entity_id,op) VALUES (12,'feed',2,'delete');
+`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := dbForTest(t, path)
+	snapshot, err := bootstrap(context.Background(), db, 1)
+	if err != nil || snapshot.Cursor != 12 || len(snapshot.Feeds) != 1 ||
+		snapshot.Feeds[0].FullTextEnabled || snapshot.UnreadCounts[1] != 1 || len(snapshot.Articles) != 1 {
+		t.Fatalf("v2 upgrade did not keep the catalog and totals: %+v, %v", snapshot, err)
+	}
+}
+
 func TestUnreadTotalsMigration(t *testing.T) {
 	ctx := context.Background()
 	path := filepath.Join(t.TempDir(), "v1.sqlite")
@@ -41,8 +66,8 @@ CREATE TRIGGER articles_unread_insert AFTER INSERT ON articles BEGIN SELECT 1; E
 	}
 
 	db := dbForTest(t, path) // succeeds only if the earlier ALTER was rolled back
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 2 {
-		t.Fatalf("v2 not recorded: %d, %v", version, err)
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 3 {
+		t.Fatalf("v3 not recorded: %d, %v", version, err)
 	}
 	if snap, err := bootstrap(ctx, db, 0); err != nil || snap.Cursor != 12 || len(snap.Feeds) != 2 ||
 		len(snap.Articles) != 0 || len(snap.UnreadCounts) != 1 || snap.UnreadCounts[1] != 1 {

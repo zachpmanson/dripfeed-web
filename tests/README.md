@@ -15,11 +15,11 @@ and a feed whose poll is disabled for the test, and blocks non-fixture browser
 traffic. It checks bounded startup, shared IndexedDB detail across two tabs with
 one detail GET, transient Retry, terminal 404 return/URL clearing, older
 unread/starred paging, read/star persistence, folder creation, feed
-rename/reload/delete and cascade. It also checks unread sidebar totals before
-paging, the feed-wide read action's failure/retry behavior, and single-event
-replay in an independent browser context without caching off-page articles.
-A simulated 401 exercises the app's sign-in
-gate. Separately, a loopback-only fixture sends an actual HTTP Basic challenge
+rename/reload/delete and cascade. It checks unread sidebar totals before paging,
+the feed-wide read action's failure/retry behavior, and single-event replay in
+an independent context without caching off-page articles. Extraction coverage
+includes alternate bodies, fallback, sanitization, and keyboard feed settings.
+A simulated 401 exercises the app's sign-in gate. Separately, a loopback-only fixture sends an actual HTTP Basic challenge
 and verifies navigation and app reload using browser-supplied synthetic
 credentials in a fresh context. It does not exercise the manual browser prompt,
 live accounts, live feeds, or Caddy. Native replay/bootstrap/auth tests are in
@@ -129,9 +129,10 @@ requests at browser-context level (probe requests are fulfilled locally, never
 forwarded). It checks escaped URL/import tokens, string-source image-set, literal
 resources, and mixed-case style end tags inside raw CSS/comments/strings. Each
 unsafe sheet must be rejected entirely, without new DOM nodes or probe requests.
-Positive controls verify ordinary rgb/calc/media typography, absolute and
-base-relative article images (including naturalWidth), and a separate deliberately
-unsanitized resource-loading iframe. Default mode, theme reloads, CSS updates,
+Positive controls verify ordinary rgb/calc/media typography and a deliberately
+unsanitized resource-loading iframe. Raw image markup in the reader fixture is
+used separately to verify that neither absolute nor relative image URLs load
+under the unconditional frame policy. Default mode, theme reloads, CSS updates,
 and the unchanged script-blocking sandbox are also checked.
 
 ```sh

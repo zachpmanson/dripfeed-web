@@ -58,6 +58,12 @@ unread totals. Older bundles do not replay bulk reads and are not supported.
   when the body is not cached. Remote inline images/media are not fetched;
   safe outbound links are available. Close any tabs running the earlier preview
   before upgrading its local cache; older cached bodies will be fetched again.
+- Select **Full article** in the reader to try extracting prose from the
+  publisher’s page. Right-click a feed (or focus it and press Shift+F10), then
+  choose **Feed settings** to try automatically on explicit opens. Unavailable
+  pages leave the **Feed excerpt** intact. Success is cached server-side
+  separately from feed content; the extraction is not part of polling or
+  newspaper previews.
 - Read/unread and star/unstar are explicit server writes. The mirror is updated
   from the change log after confirmation. **Mark all as read** in a feed's menu
   marks its entire stored history read without fetching older entries or changing
@@ -65,8 +71,8 @@ unread totals. Older bundles do not replay bulk reads and are not supported.
   a successful API check before showing cached data.
 - Add/rename/move/delete subscriptions, and create/rename/delete empty folders.
   Feed polling is asynchronous. A failed poll is shown in the feed row tooltip.
-  Full-text extraction, per-feed credentials, favicons from the server, manual
-  feed polling and folder-wide or global mark-all-read are not available in this preview.
+  Per-feed credentials, server favicons, manual feed polling, and folder-wide or
+  global mark-all-read are not available in this preview.
 - IndexedDB `dripfeed-native-v1` and native URL item/scope IDs are separate from
   the old reader. A cursor-ahead 409 still atomically reboots the native cache
   when the mismatch is detectable. **Close all preview tabs before switching,

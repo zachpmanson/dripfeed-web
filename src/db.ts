@@ -107,6 +107,7 @@ const readerFeed = (record: FeedRecord, unreadCount: number): NewsFeed => ({
   folderId: record.folder_id,
   unreadCount,
   pollError: record.poll_error,
+  fullTextEnabled: record.full_text_enabled === true,
 })
 
 export async function dbCheckpoint() {
@@ -119,6 +120,15 @@ function requireUnreadCounts(counts: Bootstrap['unread_counts'] | null) {
     throw new Error('Unread totals are missing. Update the native API and web preview together.')
   }
   return counts
+}
+
+export async function dbCanLoadFulltext(epoch: string, id: number, automatic: boolean) {
+  const tx = (await getDB()).transaction(['sync', 'items', 'feeds'])
+  const checkpoint = await tx.objectStore('sync').get(checkpointKey)
+  const item = checkpoint?.epoch === epoch ? await tx.objectStore('items').get(id) : undefined
+  const feed = item && (await tx.objectStore('feeds').get(item.feedId))
+  await tx.done
+  return Boolean(feed && (!automatic || feed.fullTextEnabled === true))
 }
 
 export async function dbBootstrap(expected: Checkpoint | undefined, snapshot: Bootstrap) {

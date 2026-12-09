@@ -27,14 +27,15 @@ type folder struct {
 }
 
 type feed struct {
-	ID          int64  `json:"id"`
-	FolderID    *int64 `json:"folder_id"`
-	URL         string `json:"url"`
-	Title       string `json:"title"`
-	SourceTitle string `json:"source_title"`
-	LastChecked *int64 `json:"last_checked"`
-	LastSuccess *int64 `json:"last_success"`
-	PollError   string `json:"poll_error"`
+	ID              int64  `json:"id"`
+	FolderID        *int64 `json:"folder_id"`
+	URL             string `json:"url"`
+	Title           string `json:"title"`
+	SourceTitle     string `json:"source_title"`
+	LastChecked     *int64 `json:"last_checked"`
+	LastSuccess     *int64 `json:"last_success"`
+	PollError       string `json:"poll_error"`
+	FullTextEnabled bool   `json:"full_text_enabled"`
 }
 
 type article struct {
@@ -139,6 +140,16 @@ END;
 PRAGMA user_version = 2;
 `
 
+const fulltextMigration = `
+ALTER TABLE feeds ADD COLUMN full_text_enabled INTEGER NOT NULL DEFAULT 0 CHECK (full_text_enabled IN (0, 1));
+CREATE TABLE article_fulltext (
+ article_id INTEGER PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+ html TEXT NOT NULL CHECK (length(CAST(html AS BLOB)) BETWEEN 1 AND 65536),
+ base_url TEXT NOT NULL CHECK (length(CAST(base_url AS BLOB)) BETWEEN 1 AND 2048)
+);
+PRAGMA user_version = 3;
+`
+
 func openDB(path string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -170,9 +181,14 @@ func openDB(path string) (*sql.DB, error) {
 			}
 			fallthrough
 		case 1:
-			_, err := tx.Exec(unreadTotalsMigration)
-			return err
+			if _, err := tx.Exec(unreadTotalsMigration); err != nil {
+				return err
+			}
+			fallthrough
 		case 2:
+			_, err := tx.Exec(fulltextMigration)
+			return err
+		case 3:
 			return nil
 		default:
 			return fmt.Errorf("unsupported database version %d", version)
@@ -260,10 +276,10 @@ func scanFolder(row scanner) (f folder, err error) {
 	return
 }
 
-const feedCols = `id,folder_id,url,title,source_title,last_checked,last_success,poll_error`
+const feedCols = `id,folder_id,url,title,source_title,last_checked,last_success,poll_error,full_text_enabled`
 
 func scanFeed(row scanner) (f feed, err error) {
-	err = found(row.Scan(&f.ID, &f.FolderID, &f.URL, &f.Title, &f.SourceTitle, &f.LastChecked, &f.LastSuccess, &f.PollError))
+	err = found(row.Scan(&f.ID, &f.FolderID, &f.URL, &f.Title, &f.SourceTitle, &f.LastChecked, &f.LastSuccess, &f.PollError, &f.FullTextEnabled))
 	return
 }
 
@@ -331,10 +347,11 @@ func deleteFolder(ctx context.Context, db *sql.DB, id int64) error {
 }
 
 type feedEdit struct {
-	URL       string
-	Title     *string
-	FolderID  *int64
-	SetFolder bool
+	URL             string
+	Title           *string
+	FolderID        *int64
+	SetFolder       bool
+	FullTextEnabled *bool
 }
 
 func saveFeed(ctx context.Context, db *sql.DB, id int64, edit feedEdit) (f feed, err error) {
@@ -356,14 +373,14 @@ func saveFeed(ctx context.Context, db *sql.DB, id int64, edit feedEdit) (f feed,
 			if count >= catalogLimit {
 				return conflict("feed limit reached")
 			}
-			f, err = scanFeed(tx.QueryRowContext(ctx, `INSERT INTO feeds(url,title,folder_id) VALUES(?,coalesce(?,''),?)
-ON CONFLICT(url) DO NOTHING RETURNING `+feedCols, edit.URL, edit.Title, edit.FolderID))
+			f, err = scanFeed(tx.QueryRowContext(ctx, `INSERT INTO feeds(url,title,folder_id,full_text_enabled) VALUES(?,coalesce(?,''),?,coalesce(?,0))
+ON CONFLICT(url) DO NOTHING RETURNING `+feedCols, edit.URL, edit.Title, edit.FolderID, edit.FullTextEnabled))
 			if errors.Is(err, errNotFound) {
 				return conflict("feed URL already subscribed")
 			}
 		} else {
-			f, err = scanFeed(tx.QueryRowContext(ctx, `UPDATE feeds SET title=coalesce(?,title), folder_id=CASE WHEN ? THEN ? ELSE folder_id END
-WHERE id=? RETURNING `+feedCols, edit.Title, edit.SetFolder, edit.FolderID, id))
+			f, err = scanFeed(tx.QueryRowContext(ctx, `UPDATE feeds SET title=coalesce(?,title), folder_id=CASE WHEN ? THEN ? ELSE folder_id END,
+full_text_enabled=coalesce(?,full_text_enabled) WHERE id=? RETURNING `+feedCols, edit.Title, edit.SetFolder, edit.FolderID, edit.FullTextEnabled, id))
 		}
 		if err != nil {
 			return err

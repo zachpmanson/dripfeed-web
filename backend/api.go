@@ -10,6 +10,7 @@ import (
 	"io"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -25,6 +26,11 @@ func (e invalid) Error() string { return string(e) }
 type endpoint func(http.ResponseWriter, *http.Request) (any, error)
 
 func newAPI(db *sql.DB, origin string) http.Handler {
+	return apiWithFulltext(db, origin, articleFetcher(net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext, origin))
+}
+
+func apiWithFulltext(db *sql.DB, origin string, fetchHTML fetcher) http.Handler {
+	fulltext := fulltextService{db: db, fetch: fetchHTML, active: make(map[int64]bool)}
 	mux := http.NewServeMux()
 	register := func(pattern string, status int, handle endpoint) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +43,10 @@ func newAPI(db *sql.DB, origin string) http.Handler {
 					problem(w, http.StatusBadRequest, bad.Error())
 				case errors.As(err, &con):
 					problem(w, http.StatusConflict, con.Error())
+				case errors.Is(err, errFulltextBusy):
+					problem(w, http.StatusServiceUnavailable, errFulltextBusy.Error())
+				case errors.Is(err, errFulltextUnavailable):
+					problem(w, http.StatusUnprocessableEntity, errFulltextUnavailable.Error())
 				case errors.Is(err, errNotFound):
 					problem(w, http.StatusNotFound, "not found")
 				default:
@@ -83,7 +93,7 @@ func newAPI(db *sql.DB, origin string) http.Handler {
 			return nil, err
 		}
 		var edit feedEdit
-		fields := map[string]any{"title": &edit.Title, "folder_id": &edit.FolderID}
+		fields := map[string]any{"title": &edit.Title, "folder_id": &edit.FolderID, "full_text_enabled": &edit.FullTextEnabled}
 		if id == 0 {
 			fields["url"] = &edit.URL
 		}
@@ -147,6 +157,19 @@ func newAPI(db *sql.DB, origin string) http.Handler {
 			return nil, err
 		}
 		return getArticle(r.Context(), db, id)
+	})
+	register("POST /api/v1/articles/{id}/fulltext", 200, func(w http.ResponseWriter, r *http.Request) (any, error) {
+		id, err := optionalPathID(r)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := queryParams(r); err != nil {
+			return nil, err
+		}
+		if _, err := readObject(w, r, nil); err != nil {
+			return nil, err
+		}
+		return fulltext.get(r.Context(), id)
 	})
 	register("PATCH /api/v1/articles/{id}", 200, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		id, err := optionalPathID(r)
@@ -271,8 +294,8 @@ func readObject(w http.ResponseWriter, r *http.Request, fields map[string]any) (
 			return nil, invalid("invalid JSON field: " + key)
 		}
 	}
-	if t, err := d.Token(); err != nil || t != json.Delim('}') || len(keys) == 0 {
-		return nil, invalid("expected a non-empty JSON object")
+	if t, err := d.Token(); err != nil || t != json.Delim('}') || (fields != nil && len(keys) == 0) {
+		return nil, invalid("unexpected JSON object")
 	}
 	if _, err := d.Token(); err != io.EOF {
 		return nil, invalid("unexpected data after JSON object")

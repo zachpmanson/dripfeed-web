@@ -22,6 +22,7 @@
       import React from 'react'
       import { createRoot } from 'react-dom/client'
       import { ItemView } from '/src/components/reader/ItemView.tsx'
+      import { sanitizeArticleHtml } from '/src/articleHtml.ts'
 
       const item = {
         id: 1,
@@ -38,21 +39,20 @@
           <p><span id="ordinary">Not a link</span></p>
           <p><a id="external-link" href="https://article.example/external" target="_blank" rel="noreferrer">External</a></p>
           <p><a id="relative-link" href="../other" target="_blank" rel="noreferrer">Relative</a></p>
-          <div style="height: 1600px"></div>
+          <div id="footnote-gap"></div>
           <p id="fn:1">Footnote <a id="backlink" href="#reference" target="_blank" rel="noreferrer">Back</a></p>
           <script>document.body.dataset.articleScriptRan = 'yes'<\/script>
         `,
       }
       createRoot(document.getElementById('root')).render(
         React.createElement(ItemView, {
-          item,
+          item: { ...item, body: sanitizeArticleHtml(item.body, item.url) },
           feedTitle: () => 'Fixture feed',
           actions: {},
-          articleCssMode: 'default',
-          articleCss: '',
+          articleCssMode: 'custom',
+          articleCss: '#footnote-gap { height: 1600px; }',
           dimBoilerplate: false,
           recentBodies: [],
-          autoExtract: false,
           onFeedClick: () => {},
         }),
       )

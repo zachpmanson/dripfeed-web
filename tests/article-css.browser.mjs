@@ -150,13 +150,12 @@ try {
   assert.ok(
     evidence.controlRequests.some((request) => request.url.endsWith('/unsanitized-control')),
   )
-  assert.equal(evidence.cases.articleImages.images.length, 2)
-  assert.deepEqual(
-    evidence.cases.articleImages.images.map((img) => img.src),
-    ['https://article.example/absolute.png', 'https://article.example/images/photo.png'],
-  )
-  assert.ok(evidence.cases.articleImages.images.every((img) => img.naturalWidth > 0))
-  assert.equal(evidence.cases.articleImages.requests.length, 2)
+  // Deliberately raw fixture bodies are still subject to the native frame policy.
+  if (!reproduce) {
+    assert.equal(evidence.cases.articleImages.images.length, 2)
+    assert.ok(evidence.cases.articleImages.images.every((img) => img.naturalWidth === 0))
+    assert.equal(evidence.cases.articleImages.requests.length, 0)
+  }
   assert.equal(evidence.cases.typography.fontSize, '23px')
   assert.equal(evidence.cases.typography.lineHeight, '41.4px')
   assert.equal(evidence.cases.typography.color, 'rgb(12, 34, 56)')

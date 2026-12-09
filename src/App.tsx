@@ -133,6 +133,7 @@ export default function App() {
         className={`grid min-h-0 flex-1 ${newspaper ? 'grid-cols-[14rem_minmax(0,1fr)]' : 'grid-cols-[14rem_minmax(16rem,24rem)_1fr]'}`}
       >
         <Sidebar
+          key={store.epoch}
           feeds={feeds}
           folders={folders}
           items={pool}
@@ -193,6 +194,12 @@ export default function App() {
               item={readerItem}
               articleId={detailId}
               loadArticle={store.actions.openArticle}
+              loadFulltext={store.actions.openFulltext}
+              autoExtract={
+                selectedId !== null &&
+                readerItem !== null &&
+                feeds.get(readerItem.feedId)?.fullTextEnabled === true
+              }
               onUnavailableReturn={() => {
                 // Avoid immediately reopening a deleted, still-cached list default.
                 setDismissedDetail(`${store.epoch}:${detailId}`)

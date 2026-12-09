@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -160,6 +161,7 @@ func publicDial(lookup resolver, connect connector) connector {
 type validators struct{ ETag, LastModified string }
 type fetched struct {
 	Body        []byte
+	ContentType string
 	URL         *url.URL
 	NotModified bool
 	Validators  validators
@@ -168,6 +170,39 @@ type fetched struct {
 type fetcher func(context.Context, string, validators) (fetched, error)
 
 func safeFetcher(lookup resolver, connect connector) fetcher {
+	return pinnedFetcher(lookup, connect, false, "")
+}
+
+func articleFetcher(lookup resolver, connect connector, origin string) fetcher {
+	app, _ := url.Parse(origin)
+	appHost := ""
+	if app != nil {
+		appHost = strings.TrimSuffix(strings.ToLower(app.Hostname()), ".")
+	}
+	return pinnedFetcher(lookup, connect, true, appHost)
+}
+
+func pinnedFetcher(lookup resolver, connect connector, articleHTML bool, appHost string) fetcher {
+	validate := func(raw string) (*url.URL, error) {
+		u, err := feedURL(raw)
+		if err == nil && articleHTML && u.Hostname() == appHost {
+			return nil, errors.New("article site is not allowed")
+		}
+		return u, err
+	}
+	setHeaders := func(req *http.Request) {
+		req.Header.Set("User-Agent", "Dripfeed/1.0")
+		if articleHTML {
+			req.Header.Set("Accept", "text/html")
+			req.Header.Set("Accept-Encoding", "identity")
+		} else {
+			req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1")
+		}
+	}
+	timeout, maxBody := 12*time.Second, maxFeedBody
+	if articleHTML {
+		timeout, maxBody = 5*time.Second, maxPageHTML
+	}
 	transport := &http.Transport{
 		// No Proxy, cookie jar, ambient credentials, HTTP auth, or TLS overrides.
 		DialContext:            publicDial(lookup, connect),
@@ -179,12 +214,12 @@ func safeFetcher(lookup resolver, connect connector) fetcher {
 	}
 	client := &http.Client{
 		Transport: transport,
-		Timeout:   12 * time.Second,
+		Timeout:   timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 3 {
 				return errors.New("too many feed redirects")
 			}
-			u, err := feedURL(req.URL.String())
+			u, err := validate(req.URL.String())
 			if err != nil {
 				return err
 			}
@@ -195,12 +230,12 @@ func safeFetcher(lookup resolver, connect connector) fetcher {
 			// Drop even the automatic Referer and validators; the next URL did not
 			// issue them and the Referer could include a private query token.
 			req.Header = http.Header{}
-			setFetchHeaders(req)
+			setHeaders(req)
 			return nil
 		},
 	}
 	return func(ctx context.Context, raw string, previous validators) (fetched, error) {
-		u, err := feedURL(raw)
+		u, err := validate(raw)
 		if err != nil {
 			return fetched{}, err
 		}
@@ -208,11 +243,11 @@ func safeFetcher(lookup resolver, connect connector) fetcher {
 		if err != nil {
 			return fetched{}, errors.New("invalid feed request")
 		}
-		setFetchHeaders(req)
-		if previous.ETag != "" {
+		setHeaders(req)
+		if !articleHTML && previous.ETag != "" {
 			req.Header.Set("If-None-Match", previous.ETag)
 		}
-		if previous.LastModified != "" {
+		if !articleHTML && previous.LastModified != "" {
 			req.Header.Set("If-Modified-Since", previous.LastModified)
 		}
 		resp, err := client.Do(req)
@@ -221,7 +256,7 @@ func safeFetcher(lookup resolver, connect connector) fetcher {
 		}
 		defer resp.Body.Close()
 		result := fetched{URL: resp.Request.URL}
-		if resp.Request.Response == nil {
+		if !articleHTML && resp.Request.Response == nil {
 			result.Validators = validators{ETag: shortHeader(resp.Header.Get("ETag")), LastModified: shortHeader(resp.Header.Get("Last-Modified"))}
 			if resp.StatusCode == http.StatusNotModified && previous != (validators{}) {
 				result.NotModified = true
@@ -240,23 +275,25 @@ func safeFetcher(lookup resolver, connect connector) fetcher {
 		if enc := resp.Header.Values("Content-Encoding"); len(enc) > 0 && (len(enc) != 1 || !strings.EqualFold(enc[0], "identity")) {
 			return fetched{}, errors.New("feed used an unsupported content encoding")
 		}
-		if resp.ContentLength > maxFeedBody {
-			return fetched{}, errors.New("feed body exceeds 2 MiB")
+		if articleHTML {
+			kind, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+			if err != nil || kind != "text/html" || len(resp.Header.Values("Content-Type")) != 1 {
+				return fetched{}, errors.New("expected an HTML page")
+			}
+			result.ContentType = resp.Header.Get("Content-Type")
 		}
-		result.Body, err = io.ReadAll(io.LimitReader(resp.Body, maxFeedBody+1))
+		if resp.ContentLength > int64(maxBody) {
+			return fetched{}, errors.New("response body exceeds byte limit")
+		}
+		result.Body, err = io.ReadAll(io.LimitReader(resp.Body, int64(maxBody)+1))
 		if err != nil {
 			return fetched{}, errors.New("could not read feed body")
 		}
-		if len(result.Body) > maxFeedBody {
-			return fetched{}, errors.New("feed body exceeds 2 MiB")
+		if len(result.Body) > maxBody {
+			return fetched{}, errors.New("response body exceeds byte limit")
 		}
 		return result, nil
 	}
-}
-
-func setFetchHeaders(req *http.Request) {
-	req.Header.Set("User-Agent", "Dripfeed/1.0")
-	req.Header.Set("Accept", "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1")
 }
 
 func shortHeader(s string) string {

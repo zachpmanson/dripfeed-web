@@ -5,6 +5,7 @@ import { dbCheckpoint, dbGetReaderSnapshot, type ReaderSnapshot } from './db'
 import {
   loadArticle,
   loadHistory,
+  loadFulltext,
   mutateNative,
   onStoreChange,
   syncNative,
@@ -182,6 +183,8 @@ export function useStore(view: View, showMode: ShowMode) {
       openArticle: async (id: number) => {
         if (owner) await loadArticle(owner, id)
       },
+      openFulltext: (id: number, automatic: boolean) =>
+        owner ? loadFulltext(owner, id, automatic) : Promise.resolve(null),
       syncNow,
       clearError: () => setError(null),
     }

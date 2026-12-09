@@ -25,7 +25,7 @@ curl http://127.0.0.1:8787/api/v1/bootstrap
 
 ## HTTP API
 
-Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated integers; dates are UTC Unix seconds or `null`. Writes are explicit (no toggles or GET side effects). `POST` and `PATCH` require a single JSON object (`Content-Type: application/json`, up to 8 KiB); unknown/duplicate fields are rejected. `DELETE` accepts no body. Success is `200`, `201` (create), or `204` (no content); Matched route errors use `{"error":"…"}` with `400`, `403`, `404`, `409`, or `500`. The router itself uses plain-text `404`/`405` for unmatched paths and methods.
+Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated integers; dates are UTC Unix seconds or `null`. Writes are explicit (no toggles or GET side effects). `POST` and `PATCH` require a single JSON object (`Content-Type: application/json`, up to 8 KiB); unknown/duplicate fields are rejected. `DELETE` accepts no body. Success is `200`, `201` (create), or `204` (no content). Matched route errors use `{"error":"…"}` with `400`, `403`, `404`, `409`, `422`, `500`, or `503`. Unmatched paths and methods use plain-text `404`/`405`.
 
 | Route | Contract |
 |---|---|
@@ -33,11 +33,12 @@ Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated int
 | `POST /folders`, `PATCH /folders/{id}` | Body `{"name":"Reading"}`. Folders are flat. |
 | `DELETE /folders/{id}` | Empty folders only; move or delete their feeds first (`409` otherwise). |
 | `POST /feeds` | `{"url":"https://…","title":"Optional override","folder_id":null}`. Only `url` is required. The feed is queued, not fetched on the request. URL is immutable; duplicate normalized URLs return `409`. |
-| `PATCH /feeds/{id}` | Set `title` (empty uses `source_title`) and/or `folder_id` (`null` moves to root). Feed data includes `source_title`, `last_checked`, `last_success` and `poll_error` (empty on success). |
+| `PATCH /feeds/{id}` | Set `title` (empty uses `source_title`) and/or `folder_id` (`null` moves to root). Set `full_text_enabled` to opt in to extraction on explicit reader opens (default `false`; also accepted on create). Feed data includes `source_title`, `last_checked`, `last_success` and `poll_error` (empty on success). |
 | `DELETE /feeds/{id}` | Deletes the subscription and all its articles. |
 | `POST /feeds/{id}/read` | Body `{"read":true}`. Marks every unread article in the feed read atomically, preserving stars and bodies. Logs one `feed_read` change if anything changed. Returns `204` for both a real batch and a no-op. |
 | `GET /articles` | `{articles, next_before}`; descending article ID (ingestion order, not publication date). Optional `feed_id`, `folder_id` (ID or `root`), `read=true\|false`, `starred=true\|false`, `before` (exclusive), `limit` (default 50, max 100). Reuse filters and pass `next_before` as `before` until `null`. Pages are not a read snapshot across requests. |
 | `GET /articles/{id}` | Article metadata (`id`, `feed_id`, `title`, `url`, `published`, `read`, `starred`) plus `content`. **All feed text, article URLs and content are untrusted.** Content may contain HTML and is only served inside JSON. Clients must sanitize before rendering HTML and decide how to handle remote resources; never inject raw content into the document. |
+| `POST /articles/{id}/fulltext` | Accepts only `{}` with no query parameters. Returns cached or newly extracted `{html, base_url}` for that stored article URL. `422` means no usable prose; `503` means extraction is busy. Treat HTML as untrusted and sanitize before rendering. |
 | `PATCH /articles/{id}` | Set either or both of `{"read":true,"starred":false}`; the response is article metadata. |
 | `GET /bootstrap?recent=5` | `{folders, feeds, articles, cursor, unread_counts}`. Includes `recent` article metadata records per feed (0–10, default 5, highest IDs first within each feed). The catalog, cursor and totals come from one SQLite snapshot. Fetch older metadata via history and `content` via detail. |
 | `GET /changes?after=0&limit=100` | `{changes, cursor, has_more, unread_counts}`. In increasing `seq` order strictly after `after` (max 200 changes per page). `unread_counts` is `null` until a caught-up page, then comes from the same snapshot as its cursor, even if there are no changes. |
@@ -58,6 +59,25 @@ There are at most 128 folders and 128 subscriptions. One worker picks due feeds 
 
 Feed requests are credential-free HTTP(S) on standard ports with no ambient proxy, cookies, or referrer. Do not subscribe to URLs with secrets in the path or query: URLs appear in the API and change log. DNS answers and connected literals must be public; each of up to three redirects is rechecked, and HTTPS-to-HTTP redirects are rejected. Deadline: 12 seconds per fetch; body: 2 MiB, identity encoding only. XML depth, tokens, attributes and namespace work are bounded; feeds with `xml:base` are rejected. Tests inject synthetic feeds and synthetic DNS/connections and do not exercise public services.
 
-Before deployment, verify egress controls that prevent the worker from reaching internal, platform, and operator-only destinations over either address family, including any such addresses outside private IP ranges. Monitor the DB and set a filesystem storage budget with headroom for SQLite transactions; both article history and the change log grow over time.
+## Full article extraction
+
+Extraction uses the same pinned outbound policy as feeds, but only accepts
+HTTP 200 `text/html`, identity encoding, and up to 1 MiB of HTML before and
+after decoding. It excludes the configured app host on every hop, uses a
+5-second fetch deadline (6-second operation budget), and allows two concurrent
+uncached extractions, no more than one per article. The parser runs on bounded
+HTML only; it does not run scripts or request subresources. Pages without
+usable prose, those requiring JavaScript or a login, and pages exceeding the
+parser or 64 KiB result limit fall back to the feed excerpt. Relative links
+use the checked final URL without its query or fragment; publisher-supplied
+base/canonical tags are ignored.
+
+SQLite schema v3 adds the default and a separate table for one successful
+result per article. The cache survives restarts until the feed is deleted;
+there is no automatic refresh or polling of full articles. Extraction does not
+change feed content, article flags, or the sync cursor. Existing change-log
+rows remain unchanged; older feed records without the flag mean `false`.
+
+Before deployment, verify egress controls that prevent the service from reaching internal, platform, and operator-only destinations over either address family, including any such addresses outside private IP ranges. Monitor the DB and set a filesystem storage budget with headroom for SQLite transactions; both article history and the change log grow over time.
 
 Not included: graph, imports/migrations from legacy services, auto-discovery, manual refresh, enclosures/media proxy, content refresh for known entries, retention, or multi-user support.

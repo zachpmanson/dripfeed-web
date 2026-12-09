@@ -33,6 +33,7 @@ const server = await createServer({
                 'markFeedRead',
                 'moveFeed',
                 'renameFeed',
+                'setFeedFulltext',
                 'renameFolder',
                 'deleteFolder',
               ]

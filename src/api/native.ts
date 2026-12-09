@@ -15,6 +15,7 @@ export interface FeedRecord {
   last_checked: number | null
   last_success: number | null
   poll_error: string
+  full_text_enabled?: boolean
 }
 
 export interface ArticleRecord {
@@ -56,6 +57,9 @@ export const fetchChanges = (after: number) =>
 export const fetchArticle = (id: number) =>
   request<ArticleRecord & { content: string }>(`/articles/${id}`)
 
+export const fetchFulltext = (id: number) =>
+  request<{ html: string; base_url: string }>(`/articles/${id}/fulltext`, 'POST', {})
+
 export interface HistoryScope {
   key: string
   filters: Record<string, string>
@@ -86,6 +90,8 @@ export const renameFeed = (id: number, title: string) =>
   request<FeedRecord>(`/feeds/${id}`, 'PATCH', { title })
 export const moveFeed = (id: number, folderId: number | null) =>
   request<FeedRecord>(`/feeds/${id}`, 'PATCH', { folder_id: folderId })
+export const setFeedFulltext = (id: number, enabled: boolean) =>
+  request<FeedRecord>(`/feeds/${id}`, 'PATCH', { full_text_enabled: enabled })
 export const deleteFeed = (id: number) => request<void>(`/feeds/${id}`, 'DELETE')
 export const markFeedRead = (id: number) =>
   request<void>(`/feeds/${id}/read`, 'POST', { read: true })

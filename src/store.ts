@@ -1,9 +1,10 @@
-import { ApiError } from './api/client'
+import { ApiError, needsSignIn } from './api/client'
 import {
   fetchArticle,
   fetchBootstrap,
   fetchChanges,
   fetchHistory,
+  fetchFulltext,
   type HistoryScope,
 } from './api/native'
 import { sanitizeArticleHtml } from './articleHtml'
@@ -12,6 +13,7 @@ import {
   dbApplyDetail,
   dbApplyHistory,
   dbBootstrap,
+  dbCanLoadFulltext,
   dbCheckpoint,
   dbDetailState,
   dbHistoryState,
@@ -133,6 +135,27 @@ export function loadArticle(epoch: string, id: number) {
   })
   articleRequests.set(key, task)
   return task
+}
+
+// A slow publisher must never hold the serialized mirror/write queue. Unlike
+// details, this variant is not applied to IndexedDB or used for list previews.
+export async function loadFulltext(epoch: string, id: number, automatic: boolean) {
+  const stillOwned = async () => {
+    if (await dbCanLoadFulltext(epoch, id, automatic)) return !needsSignIn()
+    publish() // The mirror may have been rebuilt/updated by another tab.
+    return false
+  }
+  if (!(await stillOwned())) return null
+  try {
+    const { html, base_url } = await fetchFulltext(id)
+    if (!(await stillOwned())) return null
+    const body = sanitizeArticleHtml(html, base_url)
+    if (!body.trim()) throw new Error('No readable article content.')
+    return body
+  } catch (e) {
+    if (!(await stillOwned())) return null
+    throw e
+  }
 }
 
 export type RunMutation = (write: () => Promise<unknown>) => Promise<void>

@@ -458,3 +458,45 @@ func TestBootstrapCursorWithConcurrentWrite(t *testing.T) {
 		}
 	}
 }
+
+func TestFulltextMigrationKeepsPreviousChangeRows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.sqlite")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const legacy = `{"id":1,"url":"https://news.example.org/rss","title":"Original"}`
+	if _, err := old.Exec(schema + `
+INSERT INTO feeds(id,url,title) VALUES (1,'https://news.example.org/rss','Original');
+INSERT INTO changes(kind,entity_id,op,record) VALUES ('feed',1,'upsert','` + legacy + `');`); err != nil {
+		old.Close()
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := dbForTest(t, path)
+	var version int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 2 {
+		t.Fatalf("version %d: %v", version, err)
+	}
+	s := apiForTest(t, db)
+	boot := call[snapshot](t, s, "GET", "/bootstrap", "", 200)
+	if boot.Cursor != 1 || len(boot.Feeds) != 1 || boot.Feeds[0].FullTextEnabled {
+		t.Fatalf("bootstrap: %+v", boot)
+	}
+	for _, body := range []string{`{"full_text_enabled":null}`, `{"full_text_enabled":"true"}`, `{"full_text_enabled":true,"full_text_enabled":false}`} {
+		call[any](t, s, "PATCH", "/feeds/1", body, 400)
+	}
+	for i, body := range []string{`{"full_text_enabled":true}`, `{"title":"Renamed"}`, `{"full_text_enabled":false}`} {
+		if f := call[feed](t, s, "PATCH", "/feeds/1", body, 200); f.FullTextEnabled != (i != 2) {
+			t.Fatalf("feed change %d: %+v", i, f)
+		}
+	}
+	page := call[changePage](t, s, "GET", "/changes?after=0", "", 200)
+	if page.Cursor != 4 || len(page.Changes) != 4 || string(page.Changes[0].Record) != legacy ||
+		!strings.Contains(string(page.Changes[1].Record), `"full_text_enabled":true`) ||
+		!strings.Contains(string(page.Changes[3].Record), `"full_text_enabled":false`) {
+		t.Fatalf("change rows: %+v", page)
+	}
+}

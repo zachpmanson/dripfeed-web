@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { enclosureHtml } from '../../utils'
+import { useFulltext, type LoadFulltext } from './useFulltext'
 import { ApiError, apiErrorMessage } from '../../api/client'
 import { Spinner } from '../ui/Spinner'
 import { dimRepeatedChunks } from '../../boilerplate'
@@ -9,34 +9,13 @@ import { sanitizeArticleCss } from '../../theme'
 import ReaderHeader from './ReaderHeader'
 import type { ArticleCssMode } from '../../theme'
 
-/**
- * A `<base href>` for the srcdoc article frame. Feed bodies legitimately
- * contain relative links and images (root-relative `/party-tricks/`, or
- * `../site/metadata.html` — valid RSS, even if uncommon). The srcdoc frame
- * has no URL of its own, so without a base those would resolve against the
- * app's origin (or not at all). The article URL is the correct base:
- * relative paths resolve exactly as they would on the original page.
- * Returns '' when the item URL isn't an absolute http(s) URL (nothing sane
- * to resolve against). Attribute-escaped for srcdoc interpolation.
- */
-function baseHrefFor(url: string | null | undefined): string {
-  if (!url) return ''
-  let parsed: URL
-  try {
-    parsed = new URL(url)
-  } catch {
-    return ''
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
-  const escaped = url.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
-  return `<base href="${escaped}">`
-}
-
 interface Props {
   item: NewsItem | null
   focusTitle?: boolean
   articleId?: number | null
   loadArticle?: (id: number) => Promise<void>
+  loadFulltext?: LoadFulltext
+  autoExtract?: boolean
   onUnavailableReturn?: () => void
   feedTitle: (feedId: number) => string
   actions: ReaderActions
@@ -61,6 +40,8 @@ export function ItemView({
   onFeedClick,
   articleId,
   loadArticle,
+  loadFulltext,
+  autoExtract = false,
   onUnavailableReturn,
 }: Props) {
   const [detailError, setDetailError] = useState<{ message: string; unavailable: boolean } | null>(
@@ -84,6 +65,10 @@ export function ItemView({
       cancelled = true
     }
   }, [articleId, hasContent, loadArticle, retry])
+
+  const fulltextId = hasContent && item?.url ? item.id : null
+  const fulltext = useFulltext(fulltextId, autoExtract, loadFulltext)
+  const articleBody = fulltext.body ?? item?.body ?? ''
 
   // Ref to the sandboxed article iframe so we can reach its document.
   const frameRef = useRef<HTMLIFrameElement | null>(null)
@@ -142,11 +127,12 @@ export function ItemView({
     const accent = appTheme.getPropertyValue('--accent').trim()
     const border = appTheme.getPropertyValue('--border').trim()
     const colorScheme = appTheme.colorScheme
-    const body = dimBoilerplate ? dimRepeatedChunks(item.body, recentBodies) : item.body
+    const body =
+      dimBoilerplate && fulltext.body === null
+        ? dimRepeatedChunks(articleBody, recentBodies)
+        : articleBody
     // Custom CSS must be resource-free AND HTML-raw-text-safe at this style sink.
-    const nativePolicy = hasContent
-      ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">`
-      : baseHrefFor(item.url)
+    const nativePolicy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">`
     return `<!doctype html><html data-theme-revision="${themeRevision}"><head><meta charset="utf-8">${nativePolicy}<style>
       :root { color-scheme: ${colorScheme}; --panel: ${panel}; --text: ${text}; --accent: ${accent}; --border: ${border}; }
       body { font-family: Charter, 'Bitstream Charter', 'Sitka Text', Cambria, serif; font-weight: normal; line-height: 1.55; max-width: 46rem; margin: 0 auto; padding: 0.5rem 1rem; color: var(--text); background: var(--panel); overflow-wrap: anywhere; word-break: break-word; }
@@ -160,8 +146,17 @@ export function ItemView({
       .footnote-flash { outline: 2px solid var(--accent); outline-offset: 2px; }
     </style>
     ${articleCssMode === 'custom' && articleCss ? `<style>${sanitizeArticleCss(articleCss)}</style>` : ''}
-    ${dimBoilerplate ? '<style>.dim-boilerplate { opacity: 0.15; }</style>' : ''}</head><body>${body}${enclosureHtml(item)}</body></html>`
-  }, [item, articleCssMode, articleCss, dimBoilerplate, recentBodies, themeRevision, hasContent])
+    ${dimBoilerplate ? '<style>.dim-boilerplate { opacity: 0.15; }</style>' : ''}</head><body>${body}</body></html>`
+  }, [
+    item,
+    articleBody,
+    articleCssMode,
+    articleCss,
+    dimBoilerplate,
+    fulltext.body,
+    recentBodies,
+    themeRevision,
+  ])
 
   const detailStatus = detailError ? (
     <div role="alert" className="p-4 text-app-danger">
@@ -203,6 +198,25 @@ export function ItemView({
           {item.pubDate ? new Date(item.pubDate).toLocaleString() : ''}
         </span>
       </div>
+      {loadFulltext && fulltextId !== null && (
+        <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
+          <button
+            type="button"
+            className="min-h-8 rounded border border-app-border px-2 text-app-accent focus-visible:outline-app-accent disabled:opacity-60"
+            onClick={fulltext.toggle}
+            disabled={fulltext.pending}
+          >
+            {fulltext.body !== null
+              ? 'Feed excerpt'
+              : fulltext.error
+                ? 'Retry full article'
+                : 'Full article'}
+          </button>
+          <span role="status" className="text-app-muted">
+            {fulltext.pending ? 'Loading full article…' : fulltext.error}
+          </span>
+        </div>
+      )}
       {loadArticle && !hasContent && articleId != null ? (
         detailStatus
       ) : (

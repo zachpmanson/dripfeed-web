@@ -79,6 +79,14 @@ try {
         Number(i === 66),
       )
     }
+    db.prepare(`INSERT INTO article_fulltext(article_id,html,base_url) VALUES (65,?,?)`).run(
+      `<article><p>Extracted fixture prose.</p>
+        <base href="https://ignored.invalid/"><img src="https://feed.invalid/photo" alt="Photo caption in full article">
+        <p><a href="../related">Related story</a> <a href="https://user:pass@feed.invalid/hidden">Blocked link</a></p>
+        <iframe src="https://feed.invalid/frame"></iframe><style>p { background: url('https://feed.invalid/css'); }</style>
+        <script>document.body.dataset.unsafe = 'yes'</script></article>`,
+      'https://publisher.invalid/articles/65',
+    )
     db.exec('COMMIT')
   } finally {
     db.close()
@@ -129,7 +137,7 @@ try {
   page.setDefaultTimeout(10_000)
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
-  await page.goto(origin, { timeout: 45_000 }) // cold Vite compilation on capped CI
+  await page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 45_000 })
   const reader = page.locator('article').last()
   await reader.frameLocator('iframe').getByText('Fixture paragraph 65').waitFor()
   assert.deepEqual(calls, ['GET /api/v1/bootstrap?recent=10', 'GET /api/v1/articles/65'])
@@ -226,6 +234,70 @@ try {
   assert(calls.slice(beforeBulk).includes('POST /api/v1/feeds/2/read'))
   assert(!calls.slice(beforeBulk).some((call) => call.startsWith('GET /api/v1/articles?')))
   await peerContext.close()
+
+  const extractionCalls = () => calls.filter((call) => call.endsWith('/fulltext'))
+  const frame = reader.frameLocator('iframe')
+  assert.deepEqual(extractionCalls(), [])
+  // The real Go endpoint rejects this article's reserved publisher hostname.
+  await reader.getByRole('button', { name: 'Full article', exact: true }).click()
+  await reader
+    .getByRole('status')
+    .getByText('Full article unavailable. Showing the feed excerpt.')
+    .waitFor()
+  await frame.getByText('Fixture paragraph 64').waitFor()
+  await reader.getByRole('button', { name: 'Retry full article' }).waitFor()
+  assert.deepEqual(extractionCalls(), ['POST /api/v1/articles/64/fulltext'])
+
+  // Open by keyboard via the Sidebar's persistent feed button, save the
+  // default, and verify both accessible focus handoff and sync/reload behavior.
+  const settingsRow = page.locator('nav').getByRole('button', { name: /^Synthetic feed/ })
+  await settingsRow.focus()
+  await page.keyboard.press('Shift+F10')
+  const settingsItem = page.getByRole('menuitem', { name: 'Feed settings…' })
+  await settingsItem.focus()
+  await page.keyboard.press('Enter')
+  const settings = page.getByRole('dialog', { name: 'Feed settings' })
+  const fulltextDefault = settings.getByRole('checkbox', { name: 'Try full articles when opened' })
+  await fulltextDefault.waitFor()
+  await page.waitForFunction(() => document.activeElement?.getAttribute('type') === 'checkbox')
+  assert.equal(await fulltextDefault.isChecked(), false)
+  await page.keyboard.press('Space')
+  await settings.getByRole('button', { name: 'Save', exact: true }).click()
+  await settings.waitFor({ state: 'hidden' })
+  await page.waitForFunction(() => document.activeElement?.getAttribute('data-feed-id') === '1')
+  assert.equal(
+    (await (await ctx.request.get(`${origin}/api/v1/feeds`)).json())[0].full_text_enabled,
+    true,
+  )
+
+  await page.goto(origin)
+  await frame.getByText('Fixture paragraph 65').waitFor()
+  assert.deepEqual(extractionCalls(), ['POST /api/v1/articles/64/fulltext'])
+  await page
+    .getByRole('list', { name: 'Items' })
+    .getByText('Synthetic article 65', { exact: true })
+    .click()
+  await frame.getByText('Extracted fixture prose.').waitFor()
+  await frame.getByText('Photo caption in full article').waitFor()
+  assert.equal(await frame.locator('img, base, iframe, script, [data-unsafe]').count(), 0)
+  assert.equal(await frame.getByText('Blocked link').getAttribute('href'), null)
+  const related = frame.getByRole('link', { name: 'Related story' })
+  assert.equal(await related.getAttribute('href'), 'https://publisher.invalid/related')
+  assert.equal(await related.getAttribute('rel'), 'noreferrer noopener')
+  await reader.getByRole('button', { name: 'Feed excerpt', exact: true }).click()
+  await frame.getByText('Fixture paragraph 65').waitFor()
+  await reader.getByRole('button', { name: 'Full article', exact: true }).click()
+  await frame.getByText('Extracted fixture prose.').waitFor()
+  assert.deepEqual(extractionCalls(), [
+    'POST /api/v1/articles/64/fulltext',
+    'POST /api/v1/articles/65/fulltext',
+  ])
+  assert.equal(
+    (await (await ctx.request.get(`${origin}/api/v1/articles/65`)).json()).content.includes(
+      'Fixture paragraph 65',
+    ),
+    true,
+  )
 
   // A transient failure offers Retry, while a real missing deep link can exit
   // the full-page newspaper reader and remove the unavailable item from the URL.
@@ -354,6 +426,7 @@ try {
         checks: [
           'two-tab cached detail',
           'off-page unread totals; bulk failure and retry, one change, independent-cache replay without off-page metadata, and star/body preservation',
+          'full article: manual fallback, keyboard feed settings, explicit-open auto-load, native sanitizer, alternate body toggle',
           'transient retry',
           'missing detail return',
           'local Basic Auth',
