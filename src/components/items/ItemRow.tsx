@@ -22,7 +22,7 @@ export default function ItemRow({
   feedById?: (feedId: number) => NewsFeed | undefined
   showFavicons: boolean
   singleClickRead: boolean
-  onSelect: (id: number) => void
+  onSelect: (id: number, focusReader?: boolean) => void
   onRead?: (item: NewsItem) => void
   rarityMode: boolean
   rarityStats?: Map<number, RarityInfo>
@@ -35,8 +35,9 @@ export default function ItemRow({
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
-          onSelect(item.id)
-          if (singleClickRead && item.unread) onRead?.(item)
+          const markRead = singleClickRead && item.unread && onRead
+          onSelect(item.id, Boolean(markRead && document.activeElement === event.currentTarget))
+          if (markRead) markRead(item)
         }
       }}
       onClick={() => {

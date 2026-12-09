@@ -37,7 +37,7 @@ export interface ItemListProps {
   feedById?: (feedId: number) => NewsFeed | undefined
   showFavicons?: boolean
   singleClickRead?: boolean
-  onSelect: (id: number) => void
+  onSelect: (id: number, focusReader?: boolean) => void
   onRead?: (item: NewsItem) => void // optimistic removal hook once read
   rarityMode?: boolean
   rarityStats?: Map<number, RarityInfo>

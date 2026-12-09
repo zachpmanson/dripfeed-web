@@ -326,7 +326,9 @@ it('rolls back only the failed latest field over an earlier commit and a pending
   server.done()
 })
 
-it('does not double count an interrupted partial replay or let it settle a successful write', async () => {
+it('keeps a confirmed read visible through repeated 503s and publishes detail and history at a partial cursor', async () => {
+  const { historyScope } = await import('./api/native')
+  const { loadHistory } = await import('./store')
   const tail = holdResponse()
   const finish = holdResponse()
   const server = mockFlagsServer(
@@ -338,7 +340,15 @@ it('does not double count an interrupted partial replay or let it settle a succe
         Response.json({ ...changed(5, { read: true }, 11), has_more: true, unread_counts: null }),
     ],
     [replayPath(5), tail.respond],
+    [replayPath(5), () => Response.json({ error: 'Still unavailable' }, { status: 503 })],
+    [patchPath, () => Response.json({ ...row, read: true, content: '<p>Loaded body</p>' })],
+    [
+      '/articles?limit=50',
+      () =>
+        Response.json({ articles: [{ ...row, id: 10, title: 'History row' }], next_before: null }),
+    ],
     [replayPath(5), finish.respond],
+    [replayPath(7), () => Response.json(changes(7, 14))],
   )
   const { reader, db, flags, readAs } = await flagsReader()
   let write!: Promise<void>
@@ -360,18 +370,91 @@ it('does not double count an interrupted partial replay or let it settle a succe
   expect(flags()).toEqual([false, false, 11])
   expect(reader().error).toBeTruthy()
 
+  await act(async () => expect(await reader().actions.syncNow()).toBe(false))
+  expect(reader()).toMatchObject({ ready: true, offline: false, error: 'Still unavailable' })
+  expect(flags()).toEqual([false, false, 11])
+
+  const owner = reader().epoch!
+  await act(async () => reader().actions.openArticle(row.id))
+  await vi.waitFor(async () => {
+    await act(async () => {})
+    expect(reader().pool[0]).toMatchObject({ body: '<p>Loaded body</p>', contentLoaded: true })
+  })
+  expect(flags()).toEqual([false, false, 11])
+  const scope = historyScope({ kind: 'all' }, 'all')
+  await act(async () => loadHistory(owner, scope))
+  await vi.waitFor(async () => {
+    await act(async () => {})
+    expect(reader().pool[1]).toMatchObject({ id: 10, title: 'History row' })
+  })
+  expect(await db.dbHistoryState(scope.key)).toMatchObject({ before: null })
+  expect(await db.dbCheckpoint()).toMatchObject({ cursor: 5, partial: true })
+  expect(flags()).toEqual([false, false, 11])
+
   let sync!: Promise<boolean>
   await act(async () => {
     sync = reader().actions.syncNow()
     await finish.started
   })
-  // A subsequent server-side change wins, even when the final flag does not
-  // match the optimistic target. The full aggregate includes unloaded rows.
-  await act(async () => {
-    finish.release(Response.json(changed(6, { read: false }, 14)))
-    expect(await sync).toBe(true)
+  // Another tab can start the next replay before our confirmation snapshot
+  // is read. Its totals at 6 already account for our PATCH, but the flag at 7
+  // has advanced again. Neither is a valid basis for settling against 7.
+  const applyChanges = db.dbApplyChanges
+  vi.spyOn(db, 'dbApplyChanges').mockImplementationOnce(async (checkpoint, page) => {
+    const result = await applyChanges(checkpoint, page)
+    expect(
+      await applyChanges((await db.dbCheckpoint())!, {
+        ...changed(7, { read: false, title: 'Later article' }, 14),
+        has_more: true,
+        unread_counts: null,
+      }),
+    ).toEqual({ changed: true })
+    return result
   })
+  await act(async () => {
+    finish.release(Response.json(changed(6, { read: true }, 11)))
+    expect(await sync).toBe(false)
+  })
+  expect(await db.dbGetReaderSnapshot()).toMatchObject({
+    cursor: 7,
+    partial: true,
+    items: [{ unread: true }, { id: 10 }],
+    feeds: [{ unreadCount: 11 }],
+  })
+  await vi.waitFor(async () => {
+    await act(async () => {})
+    expect(reader().pool[0].title).toBe('Later article')
+  })
+  expect(flags()).toEqual([false, false, 11])
+
+  // The later authoritative flag and aggregate win once a complete boundary
+  // is admitted; a matching optimistic value is not required for settlement.
+  await act(async () => expect(await reader().actions.syncNow()).toBe(true))
   expect(flags()).toEqual([true, false, 14])
+  server.done()
+})
+
+it('does not retain a confirmed overlay on 503 if another tab fenced the mirror during sync', async () => {
+  const retry = holdResponse()
+  const server = mockFlagsServer(
+    [replayPath(4), () => Response.json(changes(4))],
+    [patchPath, () => Response.json({ ...row, read: true }), { read: true }],
+    [replayPath(4), () => Response.json({}, { status: 503 })],
+    [replayPath(4), retry.respond],
+  )
+  const { reader, db, flags, readAs } = await flagsReader()
+  await act(async () => readAs(false))
+  expect(flags()).toEqual([false, false, 11])
+  await act(async () => {
+    const syncing = reader().actions.syncNow()
+    await retry.started
+    // A missed cross-tab hint must not make the invalid checkpoint usable.
+    expect(await db.dbRequireRestore((await db.dbCheckpoint())!)).toBe(true)
+    retry.release(Response.json({}, { status: 503 }))
+    expect(await syncing).toBe(false)
+  })
+  expect(reader()).toMatchObject({ ready: false, offline: false })
+  expect(flags()).toEqual([true, false, 12])
   server.done()
 })
 

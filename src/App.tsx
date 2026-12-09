@@ -26,6 +26,11 @@ export default function App() {
     bindCache,
   } = useUrlState()
   const [dismissedDetail, setDismissedDetail] = useState('')
+  const [listFocusId, setListFocusId] = useState<number | null>(null)
+  useEffect(() => {
+    // This handoff belongs to the activation, not to later history navigation.
+    if (listFocusId !== null) setListFocusId(null)
+  }, [listFocusId])
   // Bumped when the reader header's feed name is clicked, so the sidebar
   // knows to reveal (expand folder + scroll) that feed in sync.
   const [revealNonce, setRevealNonce] = useState(0)
@@ -133,6 +138,9 @@ export default function App() {
   const feedTitle = (feedId: number) => feeds.get(feedId)?.title ?? `feed ${feedId}`
   const feedById = (feedId: number) => feeds.get(feedId)
   const newspaperReader = newspaper && selectedId !== null
+  const unreadOnly =
+    view.kind === 'allUnread' ||
+    ((view.kind === 'feed' || view.kind === 'folder') && showMode === 'unread')
   // List mode may preview a cached body, but discovering metadata must not
   // open it over the network. Only an explicit selection/deep link can do so.
   const implicitId = selected?.contentLoaded ? selected.id : null
@@ -201,7 +209,10 @@ export default function App() {
             feedById={feedById}
             showFavicons={showFavicons && !offline}
             singleClickRead={!offline && singleClickRead}
-            onSelect={setSelectedId}
+            onSelect={(id, focusReader) => {
+              if (focusReader && unreadOnly) setListFocusId(id)
+              setSelectedId(id)
+            }}
             onRead={
               offline
                 ? undefined
@@ -259,7 +270,7 @@ export default function App() {
                 setDismissedDetail(`${store.epoch}:${detailId}`)
                 clearUnavailableItem()
               }}
-              focusTitle={newspaperReader}
+              focusTitle={newspaperReader || (listFocusId !== null && listFocusId === detailId)}
               feedTitle={feedTitle}
               actions={store.actions}
               articleCssMode={articleCssMode}

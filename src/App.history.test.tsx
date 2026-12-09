@@ -190,6 +190,51 @@ it('tops up the visited feed in list mode, keeping its tail manual and its bodie
   ])
 })
 
+it.each(['Enter', ' '])(
+  'hands list focus to the reader on %j and keeps it on failure',
+  async (key) => {
+    localStorage.setItem('dripfeed.singleClickRead', '1')
+    history.replaceState(null, '', '/?view=allUnread')
+    const patch = deferred()
+    server(
+      [seed, () => json({ ...bootstrap, articles: [article(70)] })],
+      [unread, () => json(page())],
+      [replay, () => json(ready)],
+      [
+        '/articles/70',
+        (init) => {
+          expect(init?.method).toBe('PATCH')
+          expect(JSON.parse(String(init?.body))).toEqual({ read: true })
+          return patch.response
+        },
+      ],
+      ['/articles/70', () => Response.json({ error: 'Could not open article' }, { status: 503 })],
+    )
+    await mount()
+    await waitForUi(() => {
+      expect(paths).toEqual([seed, unread])
+      expect(container.querySelector<HTMLElement>('.item')?.textContent).toContain('Entry 70')
+    })
+    const row = container.querySelector<HTMLElement>('.item')!
+    await act(async () => {
+      row.focus()
+      expect(document.activeElement).toBe(row)
+      row.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+    })
+    expect(row.isConnected).toBe(false)
+    const heading = container.querySelector('article h2')
+    expect(heading?.textContent).toBe('Entry 70')
+    expect(document.activeElement).toBe(heading)
+
+    await act(async () => patch.respond(Response.json({ error: 'Write failed' }, { status: 503 })))
+    await see('Could not open article')
+    expect(container.querySelector('.item')?.textContent).toContain('Entry 70')
+    expect(container.querySelector('article h2')).toBe(heading)
+    expect(document.activeElement).toBe(heading)
+    expect(steps).toHaveLength(0)
+  },
+)
+
 it('removes loaded and pending playback on Back even when the same article becomes the preview', async () => {
   const attachment = 'https://fixture.invalid/episode.mp3'
   const playback = '/articles/70/playback'

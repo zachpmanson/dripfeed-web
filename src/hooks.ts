@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { apiErrorMessage, authStatus, needsSignIn, subscribeAuth } from './api/client'
+import { ApiError, apiErrorMessage, authStatus, needsSignIn, subscribeAuth } from './api/client'
 import { historyScope, updateArticle } from './api/native'
 import { dbCheckpoint, dbGetReaderSnapshot, type ReaderSnapshot } from './db'
 import {
@@ -51,7 +51,10 @@ export interface ReaderActions {
 }
 
 export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
-  const [snapshot, setSnapshot] = useState(empty)
+  const [{ snapshot, complete }, setSnapshots] = useState<{
+    snapshot: ReaderSnapshot
+    complete?: ReaderSnapshot
+  }>({ snapshot: empty })
   const admitted = useRef(empty)
   const [pendingFlags, setPendingFlags] = useState<PendingFlag[]>([])
   const flags = useRef<PendingFlag[]>([])
@@ -108,8 +111,9 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
         setResetCount((n) => n + 1)
       } else if (next.epoch === admitted.current.epoch) {
         if ((next.cursor ?? 0) < (admitted.current.cursor ?? 0)) return
-        // A warm reader can retain its last coherent view if replay was interrupted.
-        if (next.partial && !admitted.current.partial) return
+        // An empty tail can complete replay without advancing its cursor.
+        if (next.partial && !admitted.current.partial && next.cursor === admitted.current.cursor)
+          return
       }
       epoch.current = next.epoch
       admitted.current = next
@@ -117,7 +121,14 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
         const remaining = flags.current.filter((entry) => awaitingSnapshot(entry, next.cursor))
         if (remaining.length !== flags.current.length) replaceFlags(remaining)
       }
-      setSnapshot(next)
+      setSnapshots((previous) => ({
+        snapshot: next,
+        complete: !next.partial
+          ? next
+          : next.epoch === previous.complete?.epoch
+            ? previous.complete
+            : undefined,
+      }))
     },
     [forgetFlags, replaceFlags],
   )
@@ -175,7 +186,7 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
         if (!isUsableEpoch(checkpoint, epoch.current)) blockCache()
       } else if (access.current === 'offline' && next.epoch !== epoch.current) {
         blockCache()
-      } else if (!next.partial || access.current === 'offline') {
+      } else if (!next.partial || next.epoch === epoch.current) {
         acceptSnapshot(next)
       }
     })
@@ -234,7 +245,39 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
           } catch (cacheError) {
             reason = cacheError
           }
+        } else if (
+          error instanceof ApiError &&
+          error.status === 503 &&
+          canRequest() &&
+          navigator.onLine &&
+          flags.current.some(({ confirmed }) => confirmed !== undefined)
+        ) {
+          // A transient server reply is neither an offline admission nor a
+          // reason to discard a successful PATCH in an already checked reader.
+          try {
+            const retained = await withCheckedSnapshot((next, checkpoint) => {
+              const owner = admitted.current.epoch
+              return (
+                canRequest() &&
+                navigator.onLine &&
+                owner !== undefined &&
+                owner === epoch.current &&
+                owner !== fencedEpoch.current &&
+                owner !== localFlagFence.current &&
+                next.epoch === owner &&
+                !next.restoreRequired &&
+                isUsableEpoch(checkpoint, owner)
+              )
+            })
+            if (retained) {
+              report(error)
+              return false
+            }
+          } catch (cacheError) {
+            reason = cacheError
+          }
         }
+        if (!active.current || needsSignIn()) return false
         readVersion.current += 1
         changeMode('blocked')
         report(reason)
@@ -244,7 +287,7 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
       check.current = null
     })
     return check.current
-  }, [acceptSnapshot, changeMode, report, withCheckedSnapshot])
+  }, [acceptSnapshot, canRequest, changeMode, report, withCheckedSnapshot])
 
   useEffect(() => {
     if (authFailure) return
@@ -414,8 +457,10 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
 
   const projected = useMemo(
     () =>
-      mode === 'online' && !authFailure ? projectArticleFlags(snapshot, pendingFlags) : snapshot,
-    [authFailure, mode, pendingFlags, snapshot],
+      mode === 'online' && !authFailure
+        ? projectArticleFlags(snapshot, pendingFlags, complete)
+        : snapshot,
+    [authFailure, mode, pendingFlags, snapshot, complete],
   )
   return {
     ready: owner !== undefined && (mode === 'online' || mode === 'offline'),
