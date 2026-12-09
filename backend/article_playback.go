@@ -352,9 +352,10 @@ func completeMP4(ctx context.Context, b []byte) bool {
 			}
 			movieHeader = true
 		case "trak":
-			if p.sampleTrack(payload, start, end) {
-				track = true
+			if !p.sampleTrack(payload, start, end) {
+				return false
 			}
+			track = true
 		}
 		moov = rest
 	}
@@ -388,8 +389,12 @@ func (p *mp4Parser) sampleTrack(b []byte, start, end uint64) bool {
 	default:
 		return false
 	}
-	info := map[string][]byte{"stbl": nil}
+	info := map[string][]byte{"stbl": nil, "dinf": nil}
 	if !p.children(media["minf"], info) {
+		return false
+	}
+	refs := p.selfContainedReferences(info["dinf"])
+	if refs == 0 {
 		return false
 	}
 	table := map[string][]byte{"stsd": nil, "stts": nil, "stsc": nil, "stsz": nil, "stco": nil, "co64": nil}
@@ -407,7 +412,10 @@ func (p *mp4Parser) sampleTrack(b []byte, start, end uint64) bool {
 	d = d[8:]
 	for i := uint32(0); i < descriptions; i++ {
 		kind, payload, rest := p.next(d)
-		if kind == "" || len(payload) < entryMin || binary.BigEndian.Uint16(payload[6:]) == 0 {
+		if kind == "" || len(payload) < entryMin {
+			return false
+		}
+		if ref := binary.BigEndian.Uint16(payload[6:]); ref == 0 || uint32(ref) > refs {
 			return false
 		}
 		d = rest
@@ -416,6 +424,37 @@ func (p *mp4Parser) sampleTrack(b []byte, start, end uint64) bool {
 		return false
 	}
 	return p.sampleChunks(table, descriptions, start, end)
+}
+
+// Accept only local data references. Every track and sample description in
+// the returned file must be self-contained, including unused descriptions.
+func (p *mp4Parser) selfContainedReferences(b []byte) uint32 {
+	info := map[string][]byte{"dref": nil}
+	if !p.children(b, info) {
+		return 0
+	}
+	d := info["dref"]
+	if len(d) < 8 || binary.BigEndian.Uint32(d) != 0 {
+		return 0
+	}
+	count := binary.BigEndian.Uint32(d[4:])
+	if count == 0 || count > 256 {
+		return 0
+	}
+	d = d[8:]
+	for i := uint32(0); i < count; i++ {
+		kind, payload, rest := p.next(d)
+		// A version-zero URL entry with only the self-contained flag has
+		// no location string: its samples come from this file.
+		if kind != "url " || len(payload) != 4 || binary.BigEndian.Uint32(payload) != 1 {
+			return 0
+		}
+		d = rest
+	}
+	if len(d) != 0 {
+		return 0
+	}
+	return count
 }
 
 // Exact payload lengths fence all table reads. The file/body cap bounds every
