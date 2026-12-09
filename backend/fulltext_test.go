@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
 const prose = "The field crew followed the river through the valley, where the new footbridge made a longer walk possible. They noted the water level, counted the nesting birds, and returned to compare their observations from the last survey. "
@@ -71,6 +73,26 @@ func TestExtractProseFixtures(t *testing.T) {
 				t.Fatalf("expected clean fallback, HTML length %d, err %v", len(result.HTML), err)
 			}
 		})
+	}
+}
+
+func TestPrepareProseBoundsPageTitle(t *testing.T) {
+	for _, size := range []int{maxPageTitle, maxPageTitle + 1} {
+		title := strings.Repeat("t", size)
+		doc, err := html.Parse(strings.NewReader(`<title>` + title + `</title><h1>Heading</h1><p>` + prose + `</p>`))
+		if err != nil || !prepareProse(context.Background(), doc, 0) {
+			t.Fatalf("prepare document with a title of %d bytes: %v", size, err)
+		}
+		var out strings.Builder
+		if err := html.Render(&out, doc); err != nil {
+			t.Fatal(err)
+		}
+		if hasTitle := strings.Contains(out.String(), "<title>"); hasTitle != (size <= maxPageTitle) {
+			t.Errorf("title of %d bytes was retained: %v", size, hasTitle)
+		}
+		if !strings.Contains(out.String(), "<h1>Heading</h1>") {
+			t.Error("unrelated heading was not preserved")
+		}
 	}
 }
 

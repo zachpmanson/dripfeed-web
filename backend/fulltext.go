@@ -21,6 +21,7 @@ const (
 	maxFulltextHTML = 64 << 10
 	maxPageTokens   = 5000
 	maxPageDepth    = 64
+	maxPageTitle    = 512 // bytes used by Readability's per-heading title comparison
 )
 
 var (
@@ -173,6 +174,11 @@ func prepareProse(ctx context.Context, node *html.Node, depth int) bool {
 				continue
 			}
 			switch child.Data {
+			case "title":
+				if !boundedPageTitle(child) {
+					node.RemoveChild(child)
+					continue
+				}
 			case "script", "style", "link", "meta", "base", "noscript", "template", "iframe", "object", "embed", "form", "audio", "video":
 				node.RemoveChild(child)
 				continue
@@ -199,6 +205,20 @@ func prepareProse(ctx context.Context, node *html.Node, depth int) bool {
 			child.Attr = attrs
 		}
 		if !prepareProse(ctx, child, depth+1) {
+			return false
+		}
+	}
+	return true
+}
+
+// The HTML parser gives title elements only text children. Ignore oversized
+// page titles so Readability cannot repeatedly tokenize a large string for
+// every heading. This title is not the article title displayed in Dripfeed.
+func boundedPageTitle(title *html.Node) bool {
+	budget := maxPageTitle
+	for child := title.FirstChild; child != nil; child = child.NextSibling {
+		budget -= len(child.Data)
+		if budget < 0 {
 			return false
 		}
 	}

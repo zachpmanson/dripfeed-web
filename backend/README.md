@@ -64,12 +64,15 @@ Feed requests are credential-free HTTP(S) on standard ports with no ambient prox
 Extraction uses the same pinned outbound policy as feeds, but only accepts
 HTTP 200 `text/html`, identity encoding, and up to 1 MiB of HTML before and
 after decoding. It excludes the configured app host on every hop, uses a
-5-second fetch deadline (6-second operation budget), and allows two concurrent
-uncached extractions, no more than one per article. The parser runs on bounded
-HTML only; it does not run scripts or request subresources. Pages without
-usable prose, those requiring JavaScript or a login, and pages exceeding the
-parser or 64 KiB result limit fall back to the feed excerpt. Relative links
-use the checked final URL without its query or fragment; publisher-supplied
+5-second fetch deadline, and allows two concurrent uncached extractions, no
+more than one per article. The 6-second operation budget is checked between
+stages; it does not interrupt a synchronous parser pass. The parser runs on
+bounded HTML, with a separate 512-byte document-title limit for heading
+comparison. It does not run scripts or request subresources. Extraction falls
+back to the feed excerpt when no usable text is found or limits are exceeded.
+An HTTP 200 sign-in or consent page can look like article text; the reader
+always lets you switch back to the feed excerpt. Relative links use the
+checked final URL without its query or fragment; publisher-supplied
 base/canonical tags are ignored.
 
 SQLite schema v3 adds the default and a separate table for one successful
