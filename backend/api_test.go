@@ -477,7 +477,7 @@ INSERT INTO changes(kind,entity_id,op,record) VALUES ('feed',1,'upsert','` + leg
 	}
 	db := dbForTest(t, path)
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 2 {
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 3 {
 		t.Fatalf("version %d: %v", version, err)
 	}
 	s := apiForTest(t, db)

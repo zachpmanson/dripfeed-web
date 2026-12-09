@@ -599,6 +599,7 @@ it('loads sanitized fulltext outside the mirror queue and preserves the cached f
       cursor: 5,
       has_more: false,
       changes: [{ seq: 5, kind: 'article', op: 'upsert', id: 70, record: updated }],
+      unread_counts: {},
     }),
   )
   await syncNative()
@@ -607,9 +608,11 @@ it('loads sanitized fulltext outside the mirror queue and preserves the cached f
   expect(await loadFulltext(epoch, 70, true)).toBeNull() // absent historical default
   const result = loadFulltext(epoch, 70, false)
   await started
-  await mutateNative(epoch, () => updateArticle(70, { read: true, starred: true }), vi.fn())
+  const onRefreshError = vi.fn()
+  await mutateNative(epoch, () => updateArticle(70, { read: true, starred: true }), onRefreshError)
   release()
   const body = await result
+  expect(onRefreshError).not.toHaveBeenCalled()
   expect(body).toContain('href="https://fixture.invalid/final/related"')
   expect(body).toContain('Caption')
   expect(body).not.toMatch(/<(img|script|base)|script text/)
@@ -639,6 +642,7 @@ it.each(['epoch', 'feed deleted', 'disabled'] as const)(
           await dbApplyChanges(checkpoint, {
             cursor: 5,
             has_more: false,
+            unread_counts: reason === 'feed deleted' ? {} : bootstrap.unread_counts,
             changes: [
               reason === 'feed deleted'
                 ? { seq: 5, kind: 'feed', op: 'delete', id: feed.id }
