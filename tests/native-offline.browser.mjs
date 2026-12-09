@@ -179,8 +179,16 @@ try {
   await body('Extracted synthetic paragraph').waitFor()
   const star = page.getByRole('button', { name: 'Star', exact: true })
   assert.equal(await star.isEnabled(), true)
+  const settledStar = page.waitForResponse(async (response) => {
+    if (new URL(response.url()).pathname !== '/api/v1/changes' || !response.ok()) return false
+    const page = await response.json()
+    return page.changes.some((change) =>
+      change.kind === 'article' && change.id === 1 && change.record?.starred === true,
+    )
+  })
   await star.click()
   await page.getByRole('button', { name: 'Unstar', exact: true }).waitFor()
+  await settledStar
   assert.deepEqual(calls.slice(beforeAbort), [
     'GET /changes',
     'GET /changes',

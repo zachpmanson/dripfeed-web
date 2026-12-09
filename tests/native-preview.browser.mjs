@@ -595,8 +595,24 @@ try {
     .getByText('Synthetic article 1', { exact: true })
     .click()
   await reader.frameLocator('iframe').getByText('Fixture paragraph 1', { exact: true }).waitFor()
-  await reader.getByRole('button', { name: 'Unstar', exact: true }).click()
-  await reader.getByRole('button', { name: 'Unstar', exact: true }).waitFor({ state: 'hidden' })
+  const articlePatch = (id) => page.waitForResponse((response) =>
+    response.request().method() === 'PATCH' && response.url() === `${origin}/api/v1/articles/${id}`,
+  )
+  const unstarGate = Promise.withResolvers()
+  await page.route('**/api/v1/articles/1', async (route) => {
+    if (route.request().method() !== 'PATCH') return route.fallback()
+    await unstarGate.promise
+    await route.continue()
+  })
+  const unstarred = articlePatch(1)
+  try {
+    await reader.getByRole('button', { name: 'Unstar', exact: true }).click()
+    await reader.getByRole('button', { name: 'Unstar', exact: true }).waitFor({ state: 'hidden' })
+    assert.equal((await (await ctx.request.get(`${origin}/api/v1/articles/1`)).json()).starred, true)
+  } finally {
+    unstarGate.resolve()
+  }
+  assert.equal((await unstarred).status(), 200)
   assert.equal((await (await ctx.request.get(`${origin}/api/v1/articles/1`)).json()).starred, false)
 
   await page.getByRole('button', { name: /^All unread/ }).click()
@@ -605,10 +621,14 @@ try {
     .getByText('Synthetic article 2', { exact: true })
   await oldUnread.click()
   await reader.frameLocator('iframe').getByText('Fixture paragraph 2', { exact: true }).waitFor()
+  const markedRead = articlePatch(2)
   await reader.getByRole('button', { name: 'Mark read', exact: true }).click()
   await reader.getByRole('button', { name: 'Mark unread', exact: true }).waitFor()
+  assert.equal((await markedRead).status(), 200)
+  const starred = articlePatch(2)
   await reader.getByRole('button', { name: 'Star', exact: true }).click()
   await reader.getByRole('button', { name: 'Unstar', exact: true }).waitFor()
+  assert.equal((await starred).status(), 200)
   await page.reload()
   await reader.getByRole('button', { name: 'Mark unread', exact: true }).waitFor()
   await reader.getByRole('button', { name: 'Unstar', exact: true }).waitFor()
@@ -879,6 +899,7 @@ try {
           'media: opt-in raster decode, no publisher browser requests, variant isolation, safe attachment links',
           'playback: real same-origin admission and local Basic gate; Blob MP3 and nonfragmented MP4 decode and seek',
           'favicons: same-origin revision route, all three surfaces, persisted hide preference',
+          'instant unstar before the PATCH completes, and persisted read/star state',
           'transient retry',
           'missing detail return',
           'local app Basic Auth separate from write-only feed credentials',
