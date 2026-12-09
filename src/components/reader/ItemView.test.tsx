@@ -46,7 +46,10 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-async function render(items: NewsItem[] = [item()], onFeedClick: (feedId: number) => void = () => {}) {
+async function render(
+  items: NewsItem[] = [item()],
+  onFeedClick: (feedId: number) => void = () => {},
+) {
   await act(async () => {
     root.render(
       <div>
@@ -123,9 +126,7 @@ it('lets a very long byline truncate before the feed button and keeps the button
   const feedClick = vi.fn()
   const selected = { ...item(), author, pubDate: 1_720_000_000_000 }
   await render([selected], feedClick)
-  const feed = container.querySelector<HTMLButtonElement>(
-    'button[title="Feed — show this feed"]',
-  )!
+  const feed = container.querySelector<HTMLButtonElement>('button[title="Feed — show this feed"]')!
   const byline = feed.nextElementSibling!
   expect(feed.classList.contains('shrink-0')).toBe(true)
   expect(feed.classList.contains('max-w-1/2')).toBe(true)
