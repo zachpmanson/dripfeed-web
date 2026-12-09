@@ -134,7 +134,7 @@ func TestArticleFetcherHTMLProfile(t *testing.T) {
 					return "HTTP/1.0 302 Found\r\nLocation: " + tc.redirect + "\r\nSet-Cookie: secret=fixture\r\n\r\n"
 				}
 				return "HTTP/1.0 " + tc.response
-			}), testOrigin)
+			}), testOrigin, make(chan struct{}, 1))
 			got, err := fetch(context.Background(), "http://publisher.example.org/start?private=token", validators{ETag: "secret", LastModified: "secret"})
 			if tc.want {
 				if err != nil || dials.Load() != 2 || got.URL.String() != tc.redirect || string(got.Body) != "<p>Fixture</p>" {
@@ -167,7 +167,9 @@ func TestFulltextAPISeparatePersistenceAndEligibility(t *testing.T) {
 	var fetches atomic.Int32
 	serve := func(db *sql.DB) *httptest.Server {
 		s := httptest.NewServer(apiWithMedia(db, testOrigin, nil, func(_ context.Context, raw string, _ validators) (fetched, error) {
-			fetches.Add(1)
+			if fetches.Add(1) == 1 {
+				return fetched{}, errImageBusy
+			}
 			if raw == "http://publisher.example.org/2" {
 				return fetched{}, fmt.Errorf("upstream 401: secret query")
 			}
@@ -215,6 +217,10 @@ func TestFulltextAPISeparatePersistenceAndEligibility(t *testing.T) {
 		t.Fatalf("eligibility or origin check failed: %d %d", response.Code, fetches.Load())
 	}
 	before := call[articleDetail](t, s, "GET", "/articles/1", "", 200)
+	busy := call[map[string]string](t, s, "POST", "/articles/1/fulltext", `{}`, 503)
+	if busy["error"] != errFulltextBusy.Error() {
+		t.Fatalf("unexpected saturation response: %+v", busy)
+	}
 	content := call[fulltext](t, s, "POST", "/articles/1/fulltext", `{}`, 200)
 	problem := call[map[string]string](t, s, "POST", "/articles/2/fulltext", `{}`, 422)
 	if content.HTML == "" || problem["error"] != errFulltextUnavailable.Error() {
@@ -231,7 +237,7 @@ func TestFulltextAPISeparatePersistenceAndEligibility(t *testing.T) {
 	}
 	db = dbForTest(t, path)
 	s = serve(db)
-	if got := call[fulltext](t, s, "POST", "/articles/1/fulltext", `{}`, 200); got != content || fetches.Load() != 2 {
+	if got := call[fulltext](t, s, "POST", "/articles/1/fulltext", `{}`, 200); got != content || fetches.Load() != 3 {
 		t.Fatalf("cache did not short-circuit %+v; %d fetches", got, fetches.Load())
 	}
 	call[any](t, s, "DELETE", "/feeds/1", "", 204)

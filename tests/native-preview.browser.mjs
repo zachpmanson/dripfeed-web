@@ -186,7 +186,9 @@ try {
   assert.equal(await attachment.getAttribute('target'), '_blank')
   assert.equal(await attachment.getAttribute('rel'), 'noopener noreferrer')
   assert.equal(await reader.frameLocator('iframe').locator('audio, video, source').count(), 0)
-  assert.equal((await ctx.request.get(`${origin}/api/v1/feeds/1/icon`)).status(), 404)
+  const iconPath = '/api/v1/feeds/1/icon?revision=1'
+  assert.equal((await ctx.request.get(`${origin}${iconPath}`)).status(), 403)
+  assert.equal(await page.evaluate(async (path) => (await fetch(path)).status, iconPath), 404)
 
   // The real route cannot fetch this reserved hostname; alt text survives.
   const imageButton = (label = 'Load images') =>
@@ -395,10 +397,13 @@ try {
   assert.deepEqual(imageVariants, [false, true])
 
   const iconCalls = []
-  await page.route('**/api/v1/feeds/1/icon', (route) => {
-    iconCalls.push(route.request().url())
-    return route.fulfill({ contentType: 'image/png', body: Buffer.from(png, 'base64') })
-  })
+  await page.route(
+    (url) => url.pathname + url.search === iconPath,
+    (route) => {
+      iconCalls.push(route.request().url())
+      return route.fulfill({ contentType: 'image/png', body: Buffer.from(png, 'base64') })
+    },
+  )
   const setIcons = async (enabled) => {
     await page.getByRole('button', { name: 'Settings', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Settings' })
@@ -411,7 +416,7 @@ try {
   const checkIcon = async (scope) => {
     const icon = page.locator(`${scope} img.feed-icon`).first()
     await icon.waitFor()
-    assert.equal(await icon.getAttribute('src'), '/api/v1/feeds/1/icon')
+    assert.match(await icon.getAttribute('src'), /^blob:/)
     assert.equal(
       await icon.evaluate(async (image) => {
         await image.decode()
@@ -460,7 +465,7 @@ try {
   await page.locator('.newspaper-story').first().waitFor()
   assert.equal(await page.locator('.feed-icon').count(), 0)
   assert.equal(iconCalls.length, requestsWhenHidden)
-  assert(iconCalls.length > 0 && iconCalls.every((url) => url === `${origin}/api/v1/feeds/1/icon`))
+  assert(iconCalls.length > 0 && iconCalls.every((url) => url === `${origin}${iconPath}`))
   assert.deepEqual(imageVariants, [false, true])
   await page.getByRole('radio', { name: 'List', exact: true }).click()
 
@@ -717,7 +722,7 @@ try {
           'off-page unread totals; bulk failure and retry, one change, independent-cache replay without off-page metadata, and star/body preservation',
           'full article: manual fallback, keyboard feed settings, explicit-open auto-load, native sanitizer, alternate body toggle',
           'media: opt-in raster decode, no publisher browser requests, variant isolation, safe attachment links',
-          'favicons: native ID route, all three surfaces, persisted hide preference',
+          'favicons: same-origin revision route, all three surfaces, persisted hide preference',
           'transient retry',
           'missing detail return',
           'local app Basic Auth separate from write-only feed credentials',

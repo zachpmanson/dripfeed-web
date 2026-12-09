@@ -1,4 +1,4 @@
-import { request } from './client'
+import { API_PREFIX, request } from './client'
 import type { View, ShowMode } from '../views'
 
 export interface FolderRecord {
@@ -75,6 +75,45 @@ export const fetchArticleImages = (id: number, extracted: boolean, signal: Abort
     { fulltext: extracted },
     signal,
   )
+
+export function feedIconPath(id: number, revision = 0) {
+  return Number.isSafeInteger(id) && id > 0 && Number.isSafeInteger(revision) && revision > 0
+    ? `${API_PREFIX}/feeds/${id}/icon?revision=${revision}`
+    : ''
+}
+
+export async function fetchFeedIcon(path: string, signal: AbortSignal): Promise<Blob | null> {
+  // A mounted icon gets at most two retries; missing and invalid icons are terminal.
+  const delays = [350, 900]
+  for (let attempt = 0; !signal.aborted; attempt++) {
+    const response = await fetch(path, {
+      mode: 'same-origin',
+      credentials: 'same-origin',
+      redirect: 'error',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer',
+      signal,
+    })
+    if (
+      response.ok &&
+      ['image/png', 'image/jpeg'].includes(response.headers.get('Content-Type') ?? '')
+    ) {
+      return response.blob()
+    }
+    void response.body?.cancel().catch(() => {})
+    if (response.status !== 503 || attempt === delays.length || signal.aborted) break
+    await new Promise<void>((resolve) => {
+      function finish() {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, delays[attempt])
+      signal.addEventListener('abort', finish, { once: true })
+    })
+  }
+  return null
+}
 
 export interface HistoryScope {
   key: string

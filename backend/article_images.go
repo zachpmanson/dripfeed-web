@@ -44,10 +44,10 @@ type raster struct {
 	Data []byte `json:"data"`
 }
 
-func imageFetcher(lookup resolver, connect connector, origin string, p rasterProfile) fetcher {
+func imageFetcher(lookup resolver, connect connector, origin string, p rasterProfile, slots chan struct{}) fetcher {
 	return resourceFetcher(lookup, connect, fetchProfile{
 		"image/png, image/jpeg", []string{"image/png", "image/jpeg"}, p.timeout, p.input,
-	}, origin)
+	}, origin, slots)
 }
 
 func rasterURL(raw string, base *url.URL) string {
@@ -58,12 +58,15 @@ func rasterURL(raw string, base *url.URL) string {
 	return u.String()
 }
 
-func fetchRaster(ctx context.Context, fetch fetcher, raw string, p rasterProfile, output int) raster {
+func fetchRaster(ctx context.Context, fetch fetcher, raw string, p rasterProfile, output int) (raster, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	result, err := fetch(ctx, raw, validators{})
+	if errors.Is(err, errImageBusy) {
+		return raster{}, errImageBusy
+	}
 	if err != nil || ctx.Err() != nil || len(result.Body) > p.input {
-		return raster{}
+		return raster{}, nil
 	}
 	kind, _, err := mime.ParseMediaType(result.ContentType)
 	var config func(r io.Reader) (image.Config, error)
@@ -74,19 +77,19 @@ func fetchRaster(ctx context.Context, fetch fetcher, raw string, p rasterProfile
 	case err == nil && kind == "image/png":
 		config, decode = png.DecodeConfig, png.Decode
 	default:
-		return raster{}
+		return raster{}, nil
 	}
 	input := bytes.NewReader(result.Body)
 	guarded := rasterReader{ctx, input}
 	c, err := config(guarded)
 	if err != nil || ctx.Err() != nil || c.Width < 1 || c.Height < 1 ||
 		c.Width > p.dimension || c.Height > p.dimension || c.Width*c.Height > p.pixels {
-		return raster{}
+		return raster{}, nil
 	}
 	input.Reset(result.Body)
 	source, err := decode(guarded)
 	if err != nil || ctx.Err() != nil || source.Bounds() != image.Rect(0, 0, c.Width, c.Height) {
-		return raster{}
+		return raster{}, nil
 	}
 	w, h := c.Width, c.Height
 	if largest := max(w, h); largest > p.edge {
@@ -100,7 +103,7 @@ func fetchRaster(ctx context.Context, fetch fetcher, raw string, p rasterProfile
 	} else {
 		for y := range h {
 			if ctx.Err() != nil {
-				return raster{}
+				return raster{}, nil
 			}
 			for x := range w {
 				clean.Set(x, y, source.At(x*c.Width/w, y*c.Height/h))
@@ -114,9 +117,9 @@ func fetchRaster(ctx context.Context, fetch fetcher, raw string, p rasterProfile
 		err = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&encoded, clean)
 	}
 	if err != nil || ctx.Err() != nil {
-		return raster{}
+		return raster{}, nil
 	}
-	return raster{MIME: kind, Data: encoded.buf.Bytes()}
+	return raster{MIME: kind, Data: encoded.buf.Bytes()}, nil
 }
 
 type rasterReader struct {
@@ -233,6 +236,7 @@ func markImages(ctx context.Context, fetch fetcher, source fulltext, enclosure s
 	base, _ := url.Parse(source.Base)
 	seen := make(map[string]bool)
 	remaining := maxArticleRaster
+	var busy bool
 	mark := func(node *html.Node, src, alt string) {
 		node.Attr = []html.Attribute{{Key: "alt", Val: clip(alt, 2048)}}
 		if len(seen) >= maxArticleImages || remaining == 0 || ctx.Err() != nil {
@@ -243,7 +247,8 @@ func markImages(ctx context.Context, fetch fetcher, source fulltext, enclosure s
 			return
 		}
 		seen[raw] = true
-		asset := fetchRaster(ctx, fetch, raw, articleRasterProfile, remaining)
+		asset, err := fetchRaster(ctx, fetch, raw, articleRasterProfile, remaining)
+		busy = busy || errors.Is(err, errImageBusy)
 		if len(asset.Data) != 0 {
 			slot := strconv.Itoa(len(result.Images))
 			node.Attr = append(node.Attr, html.Attribute{Key: imageSlotAttr, Val: slot})
@@ -313,6 +318,9 @@ func markImages(ctx context.Context, fetch fetcher, source fulltext, enclosure s
 		if len(img.Attr) > 1 {
 			roots = append(roots, img)
 		}
+	}
+	if busy && len(result.Images) == 0 {
+		return imageResult{}, errImageBusy
 	}
 	var fragment boundedHTML
 	for _, root := range roots {

@@ -259,9 +259,29 @@ it('header uses decorative Tabler chrome and retains refresh state and actions',
 
 it('feed icons preserve external branding and dimensions, falling back to decorative Tabler RSS', async () => {
   const feed = { id: 1, title: 'Example', iconRevision: 1 } as NewsFeed
+  const request = vi.fn(
+    async () => new Response('fixture', { headers: { 'Content-Type': 'image/png' } }),
+  )
+  const revoke = vi.fn()
+  vi.stubGlobal('fetch', request)
+  vi.stubGlobal(
+    'URL',
+    Object.assign(class extends URL {}, {
+      createObjectURL: () => 'blob:fixture',
+      revokeObjectURL: revoke,
+    }),
+  )
+  const intersect = stubIconObserver()
   await act(async () => root.render(<FeedIcon feed={feed} size={14} />))
+  expect(request).not.toHaveBeenCalled()
+  await act(intersect)
+  await act(intersect)
   const image = container.querySelector('img')!
-  expect(image.getAttribute('src')).toBe('/api/v1/feeds/1/icon')
+  expect(request).toHaveBeenCalledExactlyOnceWith(
+    '/api/v1/feeds/1/icon?revision=1',
+    expect.objectContaining({ mode: 'same-origin', referrerPolicy: 'no-referrer' }),
+  )
+  expect(image.getAttribute('src')).toBe('blob:fixture')
   expect(image.getAttribute('alt')).toBe('')
   expect(image.getAttribute('width')).toBe('14')
   expect(image.getAttribute('height')).toBe('14')
@@ -277,6 +297,63 @@ it('feed icons preserve external branding and dimensions, falling back to decora
   )
   expect(container.querySelector('svg.tabler-icon-rss')).not.toBeNull()
   expect(container.querySelector<HTMLElement>('.feed-icon')?.style.width).toBe('16px')
+  expect(revoke).toHaveBeenCalledWith('blob:fixture')
+})
+
+function stubIconObserver() {
+  let notify: () => void
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: IntersectionObserverCallback) {
+        notify = () =>
+          callback(
+            [{ isIntersecting: true } as IntersectionObserverEntry],
+            this as unknown as IntersectionObserver,
+          )
+      }
+      observe() {}
+      disconnect() {}
+    },
+  )
+  return () => notify()
+}
+
+it('retries only 503 responses and bounds retries for the mounted icon', async () => {
+  vi.useFakeTimers()
+  try {
+    const request = vi
+      .fn<(path: string, init: RequestInit) => Promise<Response>>()
+      .mockImplementation(async () => new Response(null, { status: 503 }))
+    vi.stubGlobal('fetch', request)
+    const intersect = stubIconObserver()
+    const feed = { id: 1, iconRevision: 1 } as NewsFeed
+    await act(async () => root.render(<FeedIcon feed={feed} />))
+    await act(intersect)
+    await act(async () => vi.advanceTimersByTimeAsync(10_000))
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(container.querySelector('.feed-icon.fallback')).not.toBeNull()
+
+    request.mockClear().mockImplementation(async () => new Response(null, { status: 404 }))
+    await act(async () => root.render(<FeedIcon feed={{ ...feed, iconRevision: 2 }} />))
+    await act(intersect)
+    await act(async () => vi.advanceTimersByTimeAsync(10_000))
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      '/api/v1/feeds/1/icon?revision=2',
+      expect.anything(),
+    )
+
+    request.mockClear().mockImplementation(async () => new Response(null, { status: 503 }))
+    await act(async () => root.render(<FeedIcon feed={{ ...feed, iconRevision: 3 }} />))
+    await act(intersect)
+    const signal = request.mock.calls[0][1].signal!
+    await act(async () => root.render(null))
+    expect(signal.aborted).toBe(true)
+    await act(async () => vi.advanceTimersByTimeAsync(10_000))
+    expect(request).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('IconButton distinguishes a toggle from an ordinary action', async () => {

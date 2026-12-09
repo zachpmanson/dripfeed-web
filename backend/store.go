@@ -168,6 +168,8 @@ ALTER TABLE feeds ADD COLUMN icon_revision INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE articles ADD COLUMN content_base TEXT NOT NULL DEFAULT '';
 ALTER TABLE articles ADD COLUMN image_url TEXT NOT NULL DEFAULT '';
 ALTER TABLE articles ADD COLUMN attachment_url TEXT NOT NULL DEFAULT '';
+-- Let the next scheduled poll parse media declarations even on unchanged feeds.
+UPDATE feeds SET etag='', last_modified='';
 PRAGMA user_version = 5;
 `
 

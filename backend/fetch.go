@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -148,6 +149,9 @@ func publicDial(lookup resolver, connect connector) connector {
 			}
 		}
 		for _, ip := range ips[:min(4, len(ips))] {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			attempt, finish := context.WithTimeout(ctx, 1250*time.Millisecond)
 			conn, err := connect(attempt, network, net.JoinHostPort(ip.Unmap().String(), port))
 			finish()
@@ -156,6 +160,51 @@ func publicDial(lookup resolver, connect connector) connector {
 			}
 		}
 		return nil, errors.New("could not connect to public feed address")
+	}
+}
+
+// Prefer the synchronous Go LookupHost path for interactive requests. Unlike
+// LookupNetIP's shared lookup (or a libc lookup), DNS I/O does not outlive this call.
+func interactiveLookup(ctx context.Context, _, host string) ([]netip.Addr, error) {
+	addrs, err := (&net.Resolver{PreferGo: true}).LookupHost(ctx, host)
+	if err != nil || len(addrs) > 32 {
+		return nil, errors.New("interactive DNS lookup failed or returned too many addresses")
+	}
+	ips := make([]netip.Addr, 0, len(addrs))
+	for _, addr := range addrs {
+		ip, err := netip.ParseAddr(addr)
+		if err != nil {
+			return nil, err
+		}
+		ips = append(ips, ip)
+	}
+	return ips, nil
+}
+
+// Transport can detach connection setup from the request context. Hold the
+// slot until DNS, TCP, and (for HTTPS) the verified handshake actually finish,
+// with a deadline independent of when the handler gives up waiting.
+func limitedDial(dial connector, slots chan struct{}, timeout time.Duration, secure bool) connector {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			return nil, errImageBusy
+		}
+		ctx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		conn, err := dial(ctx, network, address)
+		if err != nil || !secure {
+			return conn, err
+		}
+		host, _, _ := net.SplitHostPort(address) // Already validated by publicDial.
+		client := tls.Client(conn, &tls.Config{ServerName: host})
+		if err := client.HandshakeContext(ctx); err != nil {
+			_ = conn.Close()
+			return nil, err
+		}
+		return client, nil
 	}
 }
 
@@ -186,13 +235,17 @@ func safeFetcher(lookup resolver, connect connector) fetcher {
 	return rssFetcher{newFeedTransport(lookup, connect)}.request(nil)
 }
 
-func articleFetcher(lookup resolver, connect connector, origin string) fetcher {
-	return resourceFetcher(lookup, connect, htmlProfile, origin)
+func articleFetcher(lookup resolver, connect connector, origin string, slots chan struct{}) fetcher {
+	return resourceFetcher(lookup, connect, htmlProfile, origin, slots)
 }
 
-// Extraction and raster media share the pinned transport and never use feed credentials.
-func resourceFetcher(lookup resolver, connect connector, profile fetchProfile, origin string) fetcher {
-	return pinnedFetcher(newFeedTransport(lookup, connect), profile, origin, nil)
+// Interactive fetches share setup slots and never use feed credentials.
+func resourceFetcher(lookup resolver, connect connector, profile fetchProfile, origin string, slots chan struct{}) fetcher {
+	transport := newFeedTransport(lookup, connect)
+	dial := transport.DialContext
+	transport.DialContext = limitedDial(dial, slots, profile.timeout, false)
+	transport.DialTLSContext = limitedDial(dial, slots, profile.timeout, true)
+	return pinnedFetcher(transport, profile, origin, nil)
 }
 
 func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin string, credentials *feedCredentials) fetcher {
@@ -264,6 +317,9 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 			req.Header.Set("If-Modified-Since", previous.LastModified)
 		}
 		resp, err := client.Do(req)
+		if errors.Is(err, errImageBusy) {
+			return fetched{}, errImageBusy
+		}
 		if err != nil {
 			return fetched{}, errors.New("feed request failed (network, timeout, or URL policy)")
 		}

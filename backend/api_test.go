@@ -510,15 +510,18 @@ func TestMediaMigrationFromPublishedV4PreservesData(t *testing.T) {
 	defer old.Close()
 	_, key := testKey(t)
 	credentials := feedCredentials{testFeedUser, testFeedPass}
+	const privateURL = "https://private.example.org/rss"
 	_, err = old.Exec(schema+unreadTotalsMigration+fulltextMigration+feedAuthMigration+`
-INSERT INTO feeds(id,url,full_text_enabled) VALUES (1,'https://news.example.org/rss',1);
-INSERT INTO feed_credentials(feed_id,sealed) VALUES (1,?);
+INSERT INTO feeds(id,url,full_text_enabled,etag,last_modified,next_poll) VALUES
+ (1,'`+rssURL+`',1,'old-tag','old-date',0),
+ (3,'`+privateURL+`',0,'private-tag','private-date',4102444800);
+INSERT INTO feed_credentials(feed_id,sealed) VALUES (3,?);
 INSERT INTO articles(id,feed_id,item_key,title,url,content,is_read,starred) VALUES
  (1,1,'first','Existing','https://news.example.org/story','<img src="old.png">',1,1),
  (2,1,'second','Unread','','',0,0);
 INSERT INTO article_fulltext(article_id,html,base_url)
 VALUES(1,'<p>Existing alternate prose.</p>','https://news.example.org/story');
-INSERT INTO changes(seq,kind,entity_id,op) VALUES (12,'feed',2,'delete');`, credentials.seal(key, 1, rssURL))
+INSERT INTO changes(seq,kind,entity_id,op) VALUES (12,'feed',2,'delete');`, credentials.seal(key, 3, privateURL))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -534,15 +537,21 @@ INSERT INTO changes(seq,kind,entity_id,op) VALUES (12,'feed',2,'delete');`, cred
 		t.Fatalf("expected v5 upgrade, got %d: %v", version, err)
 	}
 	var sealed []byte
-	if err := db.QueryRow(`SELECT sealed FROM feed_credentials WHERE feed_id=1`).Scan(&sealed); err != nil {
+	var protected validators
+	if err := db.QueryRow(`SELECT c.sealed,f.etag,f.last_modified FROM feeds f
+JOIN feed_credentials c ON c.feed_id=f.id WHERE f.id=3`).
+		Scan(&sealed, &protected.ETag, &protected.LastModified); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := openFeedCredentials(key, 1, rssURL, sealed); err != nil || got != credentials {
+	if got, err := openFeedCredentials(key, 3, privateURL, sealed); err != nil || got != credentials {
 		t.Fatal("upgrade did not preserve existing credentials")
+	}
+	if protected != (validators{}) {
+		t.Fatalf("upgrade kept protected feed validators: %+v", protected)
 	}
 	s := apiForTest(t, db)
 	boot := call[snapshot](t, s, "GET", "/bootstrap", "", 200)
-	if len(boot.Feeds) != 1 || !boot.Feeds[0].FullTextEnabled || boot.Feeds[0].IconRevision != 0 ||
+	if len(boot.Feeds) != 2 || !boot.Feeds[0].FullTextEnabled || boot.Feeds[0].IconRevision != 0 ||
 		boot.Cursor != 12 || len(boot.UnreadCounts) != 1 || boot.UnreadCounts[1] != 1 {
 		t.Fatalf("upgrade changed snapshot: %+v", boot)
 	}
@@ -553,5 +562,32 @@ INSERT INTO changes(seq,kind,entity_id,op) VALUES (12,'feed',2,'delete');`, cred
 	full := call[fulltext](t, s, "POST", "/articles/1/fulltext", `{}`, 200)
 	if full.HTML != "<p>Existing alternate prose.</p>" {
 		t.Fatalf("upgrade changed cached fulltext: %+v", full)
+	}
+	fresh := validators{ETag: "new-tag", LastModified: "new-date"}
+	p := poller{db: db, now: time.Now, fetch: func(_ context.Context, raw string, prior validators) (fetched, error) {
+		if raw != rssURL {
+			t.Fatalf("expected public feed, got %q", raw)
+		}
+		if prior != (validators{}) {
+			t.Fatalf("first poll after migration still conditional: %+v", prior)
+		}
+		base, err := feedURL(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fetched{Body: []byte(`<rss version="2.0"><channel><title>Unchanged feed</title>
+<image><url>icon.png</url></image></channel></rss>`), URL: base, Validators: fresh}, nil
+	}}
+	if err := p.once(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reopened := dbForTest(t, path)
+	var icon string
+	var revision int64
+	var gotValidators validators
+	if err := reopened.QueryRow(`SELECT icon_url,icon_revision,etag,last_modified FROM feeds WHERE id=1`).
+		Scan(&icon, &revision, &gotValidators.ETag, &gotValidators.LastModified); err != nil ||
+		icon != "https://news.example.org/icon.png" || revision != 1 || gotValidators != fresh {
+		t.Fatalf("reparse or reopen lost media/validators: %q rev %d %+v: %v", icon, revision, gotValidators, err)
 	}
 }

@@ -383,3 +383,78 @@ func TestPrivateFeedTLSAndRedirectScope(t *testing.T) {
 		})
 	}
 }
+
+func TestInteractiveConnectionLimitOutlivesCanceledRequest(t *testing.T) {
+	for _, stage := range []string{"DNS", "TCP", "TLS"} {
+		t.Run(stage, func(t *testing.T) {
+			slots := make(chan struct{}, 1)
+			started := make(chan struct{})
+			lookup := func(ctx context.Context, _, _ string) ([]netip.Addr, error) {
+				if stage == "DNS" {
+					close(started)
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+			}
+			connect := func(ctx context.Context, _, _ string) (net.Conn, error) {
+				if stage == "TCP" {
+					close(started)
+					<-ctx.Done()
+					return nil, ctx.Err()
+				}
+				client, server := net.Pipe()
+				t.Cleanup(func() { _ = server.Close() })
+				go func() {
+					// Observe that the TLS handshake actually started, then stall it.
+					if _, err := io.ReadFull(server, make([]byte, 1)); err == nil {
+						close(started)
+					}
+				}()
+				return client, nil
+			}
+			profile := iconRasterProfile
+			profile.timeout = 600 * time.Millisecond
+			fetch := imageFetcher(lookup, connect, testOrigin, profile, slots)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			scheme := "http"
+			if stage == "TLS" {
+				scheme = "https"
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := fetch(ctx, scheme+"://first.example.org/icon", validators{})
+				done <- err
+			}()
+			select {
+			case <-started:
+			case <-time.After(2 * time.Second):
+				t.Fatal("fixture did not reach " + stage)
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("canceled request succeeded")
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("canceled request did not return")
+			}
+			// A different transport shares the slot and cannot start DNS yet.
+			other := articleFetcher(func(context.Context, string, string) ([]netip.Addr, error) {
+				return nil, fmt.Errorf("fixture DNS misses")
+			}, connect, testOrigin, slots)
+			if _, err := other(context.Background(), "http://second.example.org/article", validators{}); !errors.Is(err, errImageBusy) {
+				t.Fatalf("expected saturation while %s was still in flight: %v", stage, err)
+			}
+			deadline := time.Now().Add(2 * time.Second)
+			for len(slots) > 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			if len(slots) != 0 {
+				t.Fatalf("%s did not release the connection slot on deadline", stage)
+			}
+		})
+	}
+}

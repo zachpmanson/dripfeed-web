@@ -30,7 +30,7 @@ Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated int
 | Route | Contract |
 |---|---|
 | `GET /folders`, `GET /feeds` | List records in ID order. |
-| `GET /feeds/{id}/icon` | Same-origin generated PNG/JPEG for a feed-declared icon. Missing, blocked, or unsupported icons return `404`; a saturated server may return `503`. Feed metadata includes the optional `icon_revision`, not the publisher URL. |
+| `GET /feeds/{id}/icon?revision=N` | Generated PNG/JPEG for a feed-declared icon. Requires `Sec-Fetch-Site: same-origin` or a matching `Origin`, and rejects conflicting headers. Missing, stale, blocked, or unsupported icons return `404`; a saturated server may return `503`. Feed metadata includes the optional `icon_revision`, not the publisher URL. |
 | `POST /folders`, `PATCH /folders/{id}` | Body `{"name":"Reading"}`. Folders are flat. |
 | `DELETE /folders/{id}` | Empty folders only; move or delete their feeds first (`409` otherwise). |
 | `POST /feeds` | `{"url":"https://…","title":"Optional override","folder_id":null}`. Only `url` is required. An optional write-only `credentials` pair is described below. No query parameters. The feed is queued, not fetched on the request. URL is immutable; duplicate normalized URLs return `409`. |
@@ -117,8 +117,10 @@ URL. The first supported enclosure is added if not already inline. Audio/video
 attachments are links only; there is no native playback. No SVG, GIF, original
 media downloads, `srcset`, website favicon discovery or publisher subdocuments
 are proxied. The v5 migration follows the v4 credential schema and keeps existing
-credentials, rows, and cached prose. Old entries are not backfilled with enclosure
-metadata, and old extracted prose has no image references.
+credentials, rows, and cached prose. It clears HTTP validators once so that the
+next scheduled poll can parse icon declarations even if the feed hasn't changed.
+Old entries are not backfilled with enclosure metadata, and old extracted prose
+has no image references.
 
 RSS channel images and Atom logo/icon declarations are recorded on successful
 polls. Icons use the same checked image transport (no cookies, auth, referrer,
@@ -126,8 +128,11 @@ upstream headers, or unchecked redirects). Icon limits are 2.5 seconds, 128 KiB
 input, a 2048px dimension and 1 Mi pixel area, and 48px / 16 KiB output. Six
 unique icon loads may run concurrently; duplicate requests share work. An
 in-memory cache of up to 128 entries retains successful icons for an hour and
-failures for five minutes. Both article and icon requests use the existing public
-address checks and reject the app host on all hops.
+unavailable icons for five minutes, keyed by feed and checked against its current
+revision. Mounted icons retry only `503`, at most twice. Both article and icon
+requests use the existing public address checks and reject the app host on all
+hops. Interactive fetches share ten connection slots held through DNS, TCP, and
+TLS setup, even if the browser stops waiting; setup is deadline-scoped.
 
 Before deployment, verify egress controls that prevent the service from reaching internal, platform, and operator-only destinations over either address family, including any such addresses outside private IP ranges. Monitor the DB and set a filesystem storage budget with headroom for SQLite transactions; both article history and the change log grow over time.
 

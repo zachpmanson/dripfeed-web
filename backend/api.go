@@ -27,9 +27,12 @@ func (e invalid) Error() string { return string(e) }
 type endpoint func(http.ResponseWriter, *http.Request) (any, error)
 
 func newAPI(db *sql.DB, origin string, feedKey cipher.AEAD) http.Handler {
-	lookup, dial := net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext
-	return apiWithMedia(db, origin, feedKey, articleFetcher(lookup, dial, origin),
-		imageFetcher(lookup, dial, origin, articleRasterProfile), imageFetcher(lookup, dial, origin, iconRasterProfile))
+	dial := (&net.Dialer{}).DialContext
+	// Shared by six icon loads, two article image loads and two fulltext loads.
+	slots := make(chan struct{}, 10)
+	return apiWithMedia(db, origin, feedKey, articleFetcher(interactiveLookup, dial, origin, slots),
+		imageFetcher(interactiveLookup, dial, origin, articleRasterProfile, slots),
+		imageFetcher(interactiveLookup, dial, origin, iconRasterProfile, slots))
 }
 
 func apiWithMedia(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML, fetchImage, fetchIcon fetcher) http.Handler {

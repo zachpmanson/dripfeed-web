@@ -769,9 +769,9 @@ it('forwards feed metadata and honors the favicon preference', async () => {
     items: [{ ...item(1), pubDate: 1000 }],
     feedById: (id) => (id === feed.id ? feed : undefined),
   })
-  const image = host.querySelector<HTMLImageElement>('.feed-icon')!
-  expect(image.getAttribute('src')).toBe(`/api/v1/feeds/${feed.id}/icon`)
-  const source = image.parentElement!
+  // Icon loading is lazy; this test does not activate its observer.
+  const fallback = host.querySelector('.feed-icon.fallback')!
+  const source = fallback.parentElement!
   expect(source.textContent).toBe('Fixture')
   expect(source.nextElementSibling?.tagName).toBe('TIME')
   await render({ showFavicons: false })

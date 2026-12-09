@@ -9,8 +9,13 @@ import (
 	"time"
 )
 
+type iconCandidate struct {
+	raw      string
+	revision int64
+}
+
 type iconEntry struct {
-	raw   string
+	iconCandidate
 	asset raster
 	until time.Time
 }
@@ -24,22 +29,22 @@ type iconService struct {
 	pending map[int64]chan struct{}
 }
 
-func (s *iconService) get(ctx context.Context, id int64) (raster, error) {
-	lookup := func() (string, error) {
-		var raw string
-		err := found(s.db.QueryRowContext(ctx, `SELECT icon_url FROM feeds WHERE id=?`, id).Scan(&raw))
-		if err == nil && raw == "" {
+func (s *iconService) get(ctx context.Context, id, revision int64) (raster, error) {
+	lookup := func() (iconCandidate, error) {
+		var c iconCandidate
+		err := found(s.db.QueryRowContext(ctx, `SELECT icon_url,icon_revision FROM feeds WHERE id=?`, id).Scan(&c.raw, &c.revision))
+		if err == nil && (c.raw == "" || c.revision != revision) {
 			err = errNotFound
 		}
-		return raw, err
+		return c, err
 	}
 	for {
-		raw, err := lookup()
+		candidate, err := lookup()
 		if err != nil {
 			return raster{}, err
 		}
 		s.mu.Lock()
-		if cached := s.cache[id]; cached.raw == raw && time.Now().Before(cached.until) {
+		if cached := s.cache[id]; cached.iconCandidate == candidate && time.Now().Before(cached.until) {
 			s.mu.Unlock()
 			if len(cached.asset.Data) == 0 {
 				return raster{}, errNotFound
@@ -68,9 +73,12 @@ func (s *iconService) get(ctx context.Context, id int64) (raster, error) {
 			close(done)
 			s.mu.Unlock()
 		}()
-		asset := fetchRaster(ctx, s.fetch, raw, iconRasterProfile, iconRasterProfile.output)
-		if latest, err := lookup(); err != nil || latest != raw {
+		asset, err := fetchRaster(ctx, s.fetch, candidate.raw, iconRasterProfile, iconRasterProfile.output)
+		if latest, err := lookup(); err != nil || latest != candidate {
 			return raster{}, errNotFound
+		}
+		if err != nil { // Don't negative-cache transient saturation.
+			return raster{}, err
 		}
 		ttl := time.Hour
 		if len(asset.Data) == 0 {
@@ -87,7 +95,7 @@ func (s *iconService) get(ctx context.Context, id int64) (raster, error) {
 			}
 			delete(s.cache, oldestID)
 		}
-		s.cache[id] = iconEntry{raw: raw, asset: asset, until: time.Now().Add(ttl)}
+		s.cache[id] = iconEntry{iconCandidate: candidate, asset: asset, until: time.Now().Add(ttl)}
 		s.mu.Unlock()
 		if len(asset.Data) == 0 {
 			return raster{}, errNotFound
@@ -106,17 +114,20 @@ func (s *iconService) serve(origin string) http.HandlerFunc {
 			return
 		}
 		site, caller := r.Header.Values("Sec-Fetch-Site"), r.Header.Values("Origin")
-		if (len(site) != 0 && (len(site) != 1 || site[0] != "same-origin")) ||
+		if (len(site) == 0 && len(caller) == 0) ||
+			(len(site) != 0 && (len(site) != 1 || site[0] != "same-origin")) ||
 			(len(caller) != 0 && (len(caller) != 1 || origin == "" || caller[0] != origin)) {
 			problem(w, http.StatusForbidden, "cross-origin request not allowed")
 			return
 		}
 		id, err := optionalPathID(r)
-		if _, queryErr := queryParams(r); err != nil || queryErr != nil {
+		q, queryErr := queryParams(r, "revision")
+		revision, revisionErr := number(q, "revision", 0, 1, maxID)
+		if err != nil || queryErr != nil || revisionErr != nil || revision == 0 {
 			problem(w, http.StatusBadRequest, "invalid feed icon request")
 			return
 		}
-		asset, err := s.get(r.Context(), id)
+		asset, err := s.get(r.Context(), id, revision)
 		switch {
 		case err == nil:
 			w.Header().Set("Content-Type", asset.MIME)

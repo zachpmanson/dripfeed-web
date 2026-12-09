@@ -1,6 +1,6 @@
 import { IconRss } from '@tabler/icons-react'
-import { useState } from 'react'
-import { API_PREFIX } from '../../api/client'
+import { useEffect, useRef, useState } from 'react'
+import { feedIconPath, fetchFeedIcon } from '../../api/native'
 import type { NewsFeed } from '../../api/types'
 
 interface Props {
@@ -8,30 +8,57 @@ interface Props {
   size?: number // px, default 16
 }
 
-/** Only a native, same-origin feed ID can address the generated icon route. */
 export function FeedIcon({ feed, size = 16 }: Props) {
-  const revision = feed.iconRevision ?? 0
-  return (
-    <FeedIconImage
-      key={`${feed.id}:${revision}`}
-      path={
-        Number.isSafeInteger(feed.id) &&
-        feed.id > 0 &&
-        Number.isSafeInteger(revision) &&
-        revision > 0
-          ? `${API_PREFIX}/feeds/${feed.id}/icon`
-          : ''
-      }
-      size={size}
-    />
-  )
+  const path = feedIconPath(feed.id, feed.iconRevision)
+  return <FeedIconImage key={path} path={path} size={size} />
 }
 
 function FeedIconImage({ path, size }: { path: string; size: number }) {
-  const [failed, setFailed] = useState(false)
-  if (!path || failed) {
+  const target = useRef<HTMLSpanElement>(null)
+  const [src, setSrc] = useState('')
+  useEffect(() => {
+    if (!path || !target.current) return
+    const controller = new AbortController()
+    let started = false
+    let objectURL: string | undefined
+    async function load() {
+      try {
+        const blob = await fetchFeedIcon(path, controller.signal)
+        if (blob && !controller.signal.aborted) {
+          objectURL = URL.createObjectURL(blob)
+          setSrc(objectURL)
+        }
+      } catch {
+        // Keep the RSS fallback on network errors or invalid responses.
+      }
+    }
+    // A fetch lets us distinguish 503 from 404, but should remain lazy like an img.
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (started || controller.signal.aborted || !entries.some((entry) => entry.isIntersecting))
+          return
+        started = true
+        observer.disconnect()
+        void load()
+      },
+      { rootMargin: '200px' },
+    )
+    observer.observe(target.current)
+    return () => {
+      observer.disconnect()
+      controller.abort()
+      if (objectURL) URL.revokeObjectURL(objectURL)
+    }
+  }, [path])
+
+  if (!src) {
     return (
-      <span className="feed-icon fallback" aria-hidden="true" style={{ width: size, height: size }}>
+      <span
+        ref={target}
+        className="feed-icon fallback"
+        aria-hidden="true"
+        style={{ width: size, height: size }}
+      >
         <IconRss size={size * 0.8} aria-hidden="true" />
       </span>
     )
@@ -39,14 +66,12 @@ function FeedIconImage({ path, size }: { path: string; size: number }) {
   return (
     <img
       className="feed-icon"
-      src={path}
+      src={src}
       alt=""
       width={size}
       height={size}
-      loading="lazy"
       decoding="async"
-      referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
+      onError={() => setSrc('')}
     />
   )
 }

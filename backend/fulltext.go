@@ -73,6 +73,9 @@ FROM articles a LEFT JOIN article_fulltext t ON t.article_id=a.id WHERE a.id=?`,
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	page, err := s.fetch(ctx, raw, validators{})
+	if errors.Is(err, errImageBusy) {
+		return fulltext{}, errFulltextBusy
+	}
 	if err != nil || ctx.Err() != nil {
 		return fulltext{}, errFulltextUnavailable
 	}

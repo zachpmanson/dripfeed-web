@@ -185,7 +185,7 @@ func TestMarkImagesCapsAttemptsAndKeepsPartialResults(t *testing.T) {
 		case strings.HasSuffix(raw, "/three.jpg"):
 			return fetched{Body: jpgFixture, ContentType: "image/jpeg"}, nil
 		default:
-			return fetched{}, fmt.Errorf("unsupported or not found")
+			return fetched{}, errImageBusy
 		}
 	}
 	base := "http://publisher.example.org/section/"
@@ -200,6 +200,9 @@ func TestMarkImagesCapsAttemptsAndKeepsPartialResults(t *testing.T) {
 		if !strings.Contains(result.HTML, alt) {
 			t.Errorf("alt %q missing in %s", alt, result.HTML)
 		}
+	}
+	if _, err := markImages(context.Background(), fetch, fulltext{HTML: `<img src="two.png">`, Base: base}, ""); !errors.Is(err, errImageBusy) {
+		t.Fatalf("expected saturation with no images, got %v", err)
 	}
 }
 
@@ -225,7 +228,7 @@ func TestRasterRejectsOversizeWrongFormatAndOutputAndStripsPublisherData(t *test
 			fetch := func(context.Context, string, validators) (fetched, error) {
 				return fetched{Body: tc.data, ContentType: tc.mime}, nil
 			}
-			if asset := fetchRaster(context.Background(), fetch, "stored", iconRasterProfile, tc.budget); len(asset.Data) != 0 {
+			if asset, _ := fetchRaster(context.Background(), fetch, "stored", iconRasterProfile, tc.budget); len(asset.Data) != 0 {
 				t.Fatalf("accepted %s as %s", tc.name, asset.MIME)
 			}
 		})
@@ -234,7 +237,7 @@ func TestRasterRejectsOversizeWrongFormatAndOutputAndStripsPublisherData(t *test
 	fetch := func(context.Context, string, validators) (fetched, error) {
 		return fetched{Body: append(pngFixture, []byte("publisher-canary")...), ContentType: "image/png"}, nil
 	}
-	a := fetchRaster(ctx, fetch, "stored", iconRasterProfile, iconRasterProfile.output)
+	a, _ := fetchRaster(ctx, fetch, "stored", iconRasterProfile, iconRasterProfile.output)
 	c, err := png.DecodeConfig(bytes.NewReader(a.Data))
 	if err != nil || a.MIME != "image/png" || c.Width != 48 || c.Height != 24 || bytes.Contains(a.Data, []byte("publisher-canary")) || bytes.Equal(a.Data, pngFixture) {
 		t.Fatalf("invalid generated raster: %dx%d, %s, %v", c.Width, c.Height, a.MIME, err)
@@ -279,7 +282,7 @@ func TestImageProfileUsesCheckedRedirectHeadersMIMEAndByteBudget(t *testing.T) {
 					return "HTTP/1.0 302 Found\r\nLocation: http://127.0.0.1/\r\n\r\n"
 				}
 				return "HTTP/1.0 200 OK\r\n" + tc.header + "\r\n" + tc.data
-			}), testOrigin, iconRasterProfile)
+			}), testOrigin, iconRasterProfile, make(chan struct{}, 1))
 			result, err := fetch(context.Background(), host+tc.path+"?private=canary", validators{ETag: "secret", LastModified: "secret"})
 			if tc.ok && (err != nil || !bytes.Equal(result.Body, pngFixture) || requests.Load() != 2 || result.Validators != (validators{})) ||
 				!tc.ok && (err == nil || len(result.Body) > 0 || requests.Load() != 1) {
@@ -312,6 +315,14 @@ func TestIconRouteCoalescesAndCachesPositiveNegativeAndChecksScope(t *testing.T)
 	})
 	req := func(method, path, site, origin string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, "/api/v1/feeds/"+path, nil)
+		if site == "duplicate" {
+			r.Header["Sec-Fetch-Site"] = []string{"same-origin", "same-origin"}
+			site = ""
+		}
+		if origin == "duplicate" {
+			r.Header["Origin"] = []string{testOrigin, testOrigin}
+			origin = ""
+		}
 		if site != "" {
 			r.Header.Set("Sec-Fetch-Site", site)
 		}
@@ -328,13 +339,21 @@ func TestIconRouteCoalescesAndCachesPositiveNegativeAndChecksScope(t *testing.T)
 		method, path, site, origin string
 		status                     int
 	}{
-		{"GET", "1/icon", "cross-site", "", 403},
-		{"GET", "1/icon", "same-site", "", 403},
-		{"GET", "1/icon", "same-origin", "https://different.example.org", 403},
-		{"GET", "0/icon", "", "", 400},
-		{"GET", "1/icon?url=x", "", "", 400},
-		{"GET", "3/icon", "", "", 404},
-		{"HEAD", "1/icon", "", "", 405},
+		{"GET", "1/icon?revision=1", "", "", 403},
+		{"GET", "1/icon?revision=1", "none", "", 403},
+		{"GET", "1/icon?revision=1", "cross-site", testOrigin, 403},
+		{"GET", "1/icon?revision=1", "same-site", "", 403},
+		{"GET", "1/icon?revision=1", "same-origin", "https://different.example.org", 403},
+		{"GET", "1/icon?revision=1", "duplicate", testOrigin, 403},
+		{"GET", "1/icon?revision=1", "same-origin", "duplicate", 403},
+		{"GET", "0/icon?revision=1", "same-origin", "", 400},
+		{"GET", "1/icon", "same-origin", "", 400},
+		{"GET", "1/icon?revision=0", "same-origin", "", 400},
+		{"GET", "1/icon?revision=1&revision=2", "same-origin", "", 400},
+		{"GET", "1/icon?revision=1&url=x", "same-origin", "", 400},
+		{"GET", "1/icon?revision=2", "same-origin", "", 404},
+		{"GET", "3/icon?revision=1", "same-origin", "", 404},
+		{"HEAD", "1/icon?revision=1", "", "", 405},
 	} {
 		if got := req(tc.method, tc.path, tc.site, tc.origin); got.Code != tc.status || got.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" {
 			t.Errorf("guard %v returned %d %v", tc, got.Code, got.Header())
@@ -344,13 +363,13 @@ func TestIconRouteCoalescesAndCachesPositiveNegativeAndChecksScope(t *testing.T)
 		t.Fatal("guard started publisher work")
 	}
 	done := make(chan *httptest.ResponseRecorder, 2)
-	go func() { done <- req("GET", "1/icon", "same-origin", "") }()
+	go func() { done <- req("GET", "1/icon?revision=1", "same-origin", "") }()
 	select {
 	case <-entered:
 	case <-time.After(2 * time.Second):
 		t.Fatal("fixture fetch didn't start")
 	}
-	go func() { done <- req("GET", "1/icon", "same-origin", "") }()
+	go func() { done <- req("GET", "1/icon?revision=1", "", testOrigin) }()
 	close(release)
 	for range 2 {
 		got := <-done
@@ -362,7 +381,7 @@ func TestIconRouteCoalescesAndCachesPositiveNegativeAndChecksScope(t *testing.T)
 		}
 	}
 	for range 2 {
-		got := req("GET", "2/icon", "same-origin", "")
+		got := req("GET", "2/icon?revision=1", "same-origin", "")
 		body, _ := io.ReadAll(got.Body)
 		if got.Code != 404 || strings.Contains(string(body), "WWW-Authenticate") {
 			t.Fatalf("invalid negative response: %d %s", got.Code, body)
@@ -371,11 +390,18 @@ func TestIconRouteCoalescesAndCachesPositiveNegativeAndChecksScope(t *testing.T)
 	if loads.Load() != 2 {
 		t.Fatalf("unexpected loads: %d", loads.Load())
 	}
-	if _, err := db.Exec(`UPDATE feeds SET icon_url='http://one.example.org/new.png' WHERE id=1`); err != nil {
+	// The same URL can be current again after an intervening revision.
+	if _, err := db.Exec(`UPDATE feeds SET icon_revision=3 WHERE id<=2`); err != nil {
 		t.Fatal(err)
 	}
-	if got := req("GET", "1/icon", "", ""); got.Code != 200 || loads.Load() != 3 {
-		t.Fatal("updated candidate did not invalidate cached raster")
+	if got := req("GET", "1/icon?revision=1", "same-origin", ""); got.Code != 404 || loads.Load() != 2 {
+		t.Fatal("stale revision served a cached raster or started a fetch")
+	}
+	if got := req("GET", "1/icon?revision=3", "", testOrigin); got.Code != 200 || loads.Load() != 3 {
+		t.Fatal("updated revision did not invalidate cached raster")
+	}
+	if got := req("GET", "2/icon?revision=3", "", testOrigin); got.Code != 404 || loads.Load() != 4 {
+		t.Fatal("updated revision did not invalidate negative cache")
 	}
 }
 
@@ -441,7 +467,7 @@ func TestArticleMediaCapsConcurrentWorkAndChecksOwnerAfterFetch(t *testing.T) {
 func TestRasterDeadlinePropagatesToFetch(t *testing.T) {
 	p := iconRasterProfile
 	p.timeout = 15 * time.Millisecond
-	asset := fetchRaster(context.Background(), func(ctx context.Context, _ string, _ validators) (fetched, error) {
+	asset, _ := fetchRaster(context.Background(), func(ctx context.Context, _ string, _ validators) (fetched, error) {
 		if _, ok := ctx.Deadline(); !ok {
 			t.Fatal("fetch does not have a deadline")
 		}
@@ -464,5 +490,39 @@ func TestFeedIconDiscoveryDoesNotScrapeDescriptions(t *testing.T) {
 <title>Declared logo</title><id>urn:feed:logo</id><logo>brand/logo.png</logo></feed>`))
 	if err != nil || parsed.Image == nil || parsed.Image.URL != "brand/logo.png" {
 		t.Fatalf("expected Atom logo: %+v (%v)", parsed, err)
+	}
+}
+
+func TestIconRouteRechecksRevisionAndDoesNotCacheSaturation(t *testing.T) {
+	db := dbForTest(t, filepath.Join(t.TempDir(), "icon-revision.sqlite"))
+	if _, err := db.Exec(`INSERT INTO feeds(id,url,icon_url,icon_revision) VALUES
+(1, 'http://one.example.org/feed', 'http://one.example.org/a.png', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	data := fixtureRaster(t, 20, 20, "image/png")
+	loads := 0
+	api := apiWithMedia(db, testOrigin, nil, nil, nil, func(ctx context.Context, _ string, _ validators) (fetched, error) {
+		loads++
+		switch loads {
+		case 1:
+			// The URL returns to its initial value while its request is in flight.
+			if _, err := db.ExecContext(ctx, `UPDATE feeds SET icon_revision=3 WHERE id=1`); err != nil {
+				t.Fatal(err)
+			}
+		case 2:
+			return fetched{}, errImageBusy
+		}
+		return fetched{ContentType: "image/png", Body: data}, nil
+	})
+	for _, tc := range []struct{ revision, status, loads int }{
+		{1, 404, 1}, {1, 404, 1}, {3, 503, 2}, {3, 200, 3}, {3, 200, 3},
+	} {
+		r := httptest.NewRequest("GET", fmt.Sprintf("/api/v1/feeds/1/icon?revision=%d", tc.revision), nil)
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, r)
+		if w.Code != tc.status || loads != tc.loads {
+			t.Fatalf("rev %d: status %d, loads %d (wanted %d, %d)", tc.revision, w.Code, loads, tc.status, tc.loads)
+		}
 	}
 }
