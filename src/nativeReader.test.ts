@@ -142,13 +142,15 @@ it('rolls back both snapshot and replay when an IndexedDB row fails mid-transact
   expect(await dbCheckpoint()).toMatchObject({ cursor: 5 })
 })
 
-it('pages older unread and starred history independently, stores detail safely, and preserves confirmed PATCH state', async () => {
-  const updated = article(70, { read: true, starred: true })
+it('pages history metadata, stores detail safely, and preserves previews and confirmed PATCH state', async () => {
+  const preview = { excerpt: 'Summary & context', author: 'Ada News' }
+  const olderPreview = { excerpt: 'Older summary', author: 'Lee News' }
+  const updated = article(70, { ...preview, read: true, starred: true })
   const server = stubServer(
-    snapshotStep,
+    { ...snapshotStep, data: { ...bootstrap, articles: [article(70, preview)] } },
     {
       path: '/articles?starred=true&limit=50',
-      data: { articles: [article(20, { starred: true })], next_before: 20 },
+      data: { articles: [article(20, { ...olderPreview, starred: true })], next_before: 20 },
     },
     { path: '/articles?read=false&limit=50', data: { articles: [article(3)], next_before: null } },
     {
@@ -178,6 +180,7 @@ it('pages older unread and starred history independently, stores detail safely, 
   const { historyScope, updateArticle } = await import('./api/native')
   await syncNative()
   const { epoch } = (await dbCheckpoint())!
+  expect((await dbGetReaderSnapshot()).items[0]).toMatchObject({ ...preview, body: '' })
   const stars = historyScope({ kind: 'starred' }, 'all')
   await loadHistory(epoch, stars)
   await loadHistory(epoch, historyScope({ kind: 'allUnread' }, 'all'))
@@ -199,7 +202,10 @@ it('pages older unread and starred history independently, stores detail safely, 
       ['starred=true', null],
     ]),
   )
+  expect(result.items.find((row) => row.id === 20)).toMatchObject({ ...olderPreview, body: '' })
+  expect(result.items.find((row) => row.id === 3)?.excerpt).toBeUndefined()
   expect(result.items.at(-1)).toMatchObject({
+    ...preview,
     contentLoaded: true,
     unread: false,
     starred: true,

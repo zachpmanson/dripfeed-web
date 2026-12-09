@@ -1,34 +1,15 @@
 import type { NewsItem } from '../../api/types'
 
-/** Template contents are inert: preview parsing must never activate feed resources. */
-export function plainExcerpt(html: string, limit = 320): string {
-  const template = document.createElement('template')
-  // Previews must not parse megabyte feed bodies, even within a bounded chunk.
-  // Truncated markup remains inert and is repaired by the template parser.
-  template.innerHTML = html.slice(0, 32_768)
-  template.content
-    .querySelectorAll(
-      'script, style, template, noscript, iframe, object, embed, svg, math, nav, footer, aside, form, [hidden], [aria-hidden="true"]',
-    )
-    .forEach((node) => node.remove())
-  template.content
-    .querySelectorAll('p, div, br, li, h1, h2, h3, h4, blockquote, tr')
-    .forEach((node) => {
-      node.before(document.createTextNode(' '))
-      node.after(document.createTextNode(' '))
-    })
-  const text = (template.content.textContent ?? '').replace(/\s+/g, ' ').trim()
-  const characters = Array.from(text)
-  if (characters.length <= limit) return text
-  return characters.slice(0, limit).join('').trimEnd() + '…'
-}
-
 export function previewTitle(item: NewsItem): string {
   if (item.title?.trim()) return item.title
-  const text = plainExcerpt(item.body, 120)
+  const text = previewExcerpt(item, 120)
   return text.match(/^[^.?!]*[.?!]/)?.[0] ?? (text || '(untitled)')
 }
 
+/** Newspaper cards use synced text only, even if the reader body is cached. */
 export function previewExcerpt(item: NewsItem, limit = 320): string {
-  return plainExcerpt(item.intro ?? '', limit) || plainExcerpt(item.body, limit)
+  const text = item.excerpt ?? ''
+  const characters = Array.from(text)
+  if (characters.length <= limit) return text
+  return characters.slice(0, limit).join('').trimEnd() + '…'
 }

@@ -48,6 +48,8 @@ type article struct {
 	Published *int64 `json:"published"`
 	Read      bool   `json:"read"`
 	Starred   bool   `json:"starred"`
+	Excerpt   string `json:"excerpt,omitempty"`
+	Author    string `json:"author,omitempty"`
 }
 
 type articleDetail struct {
@@ -173,6 +175,14 @@ UPDATE feeds SET etag='', last_modified='';
 PRAGMA user_version = 5;
 `
 
+// Defaults leave historical rows and their change records untouched. Bounds
+// are enforced at ingestion, so ALTER TABLE does not validate the archive.
+const articlePreviewMigration = `
+ALTER TABLE articles ADD COLUMN excerpt TEXT NOT NULL DEFAULT '';
+ALTER TABLE articles ADD COLUMN author TEXT NOT NULL DEFAULT '';
+PRAGMA user_version = 6;
+`
+
 func openDB(path string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -219,9 +229,14 @@ func openDB(path string) (*sql.DB, error) {
 			}
 			fallthrough
 		case 4:
-			_, err := tx.Exec(mediaMigration)
-			return err
+			if _, err := tx.Exec(mediaMigration); err != nil {
+				return err
+			}
+			fallthrough
 		case 5:
+			_, err := tx.Exec(articlePreviewMigration)
+			return err
+		case 6:
 			return nil
 		default:
 			return fmt.Errorf("unsupported database version %d", version)
@@ -320,16 +335,21 @@ func getFeed(ctx context.Context, db queries, id int64) (feed, error) {
 	return scanFeed(db.QueryRowContext(ctx, `SELECT `+feedCols+` FROM feeds WHERE id=?`, id))
 }
 
-const articleCols = `a.id,a.feed_id,a.title,a.url,a.published,a.is_read,a.starred`
+const articleCols = `a.id,a.feed_id,a.title,a.url,a.published,a.is_read,a.starred,a.excerpt,a.author`
+const articleReturning = `id,feed_id,title,url,published,is_read,starred,excerpt,author`
+
+func (a *article) scanFields() []any {
+	return []any{&a.ID, &a.FeedID, &a.Title, &a.URL, &a.Published, &a.Read, &a.Starred, &a.Excerpt, &a.Author}
+}
 
 func scanArticle(row scanner) (a article, err error) {
-	err = found(row.Scan(&a.ID, &a.FeedID, &a.Title, &a.URL, &a.Published, &a.Read, &a.Starred))
+	err = found(row.Scan(a.scanFields()...))
 	return
 }
 
 func getArticle(ctx context.Context, db queries, id int64) (a articleDetail, err error) {
 	err = found(db.QueryRowContext(ctx, `SELECT `+articleCols+`,a.content,a.content_base,a.attachment_url FROM articles a WHERE a.id=?`, id).
-		Scan(&a.ID, &a.FeedID, &a.Title, &a.URL, &a.Published, &a.Read, &a.Starred, &a.Content, &a.ContentBase, &a.Attachment))
+		Scan(append(a.scanFields(), &a.Content, &a.ContentBase, &a.Attachment)...))
 	return
 }
 
@@ -476,7 +496,7 @@ func deleteFeed(ctx context.Context, db *sql.DB, id int64) error {
 func updateArticle(ctx context.Context, db *sql.DB, id int64, read, starred *bool) (a article, err error) {
 	err = transact(ctx, db, func(tx *sql.Tx) error {
 		a, err = scanArticle(tx.QueryRowContext(ctx, `UPDATE articles SET is_read=coalesce(?,is_read), starred=coalesce(?,starred)
-WHERE id=? RETURNING id,feed_id,title,url,published,is_read,starred`, read, starred, id))
+WHERE id=? RETURNING `+articleReturning, read, starred, id))
 		if err != nil {
 			return err
 		}

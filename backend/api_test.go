@@ -477,7 +477,7 @@ INSERT INTO changes(kind,entity_id,op,record) VALUES ('feed',1,'upsert','` + leg
 	}
 	db := dbForTest(t, path)
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 5 {
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 6 {
 		t.Fatalf("version %d: %v", version, err)
 	}
 	s := apiForTest(t, db)
@@ -533,8 +533,8 @@ INSERT INTO changes(seq,kind,entity_id,op) VALUES (12,'feed',2,'delete');`, cred
 		t.Fatal(err)
 	}
 	db := dbForTest(t, path)
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 5 {
-		t.Fatalf("expected v5 upgrade, got %d: %v", version, err)
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 6 {
+		t.Fatalf("expected v6 upgrade, got %d: %v", version, err)
 	}
 	var sealed []byte
 	var protected validators

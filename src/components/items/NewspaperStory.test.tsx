@@ -90,19 +90,24 @@ it('places story actions beside feed metadata above the headline, without footer
 })
 
 it.each(['lead', 'feature', 'image', 'brief'] as const)(
-  'keeps publisher media out of %s tiles',
+  'renders synced text without turning it into markup or a publisher request in %s tiles',
   async (role) => {
-    await render(
-      { ...item, body: '<img src="https://never.invalid/body"><p>Safe excerpt</p>' },
-      role,
-    )
-    expect(container.querySelector('img, video, audio')).toBeNull()
-    expect(container.querySelector('p')?.textContent).toBe('Safe excerpt')
+    const excerpt = 'Safe literal <img src="https://never.invalid/pixel"> text'
+    const { onSelect } = await render({ ...item, body: '', excerpt }, role)
+    expect(container.querySelector('img, video, audio, iframe, a[href], [src]')).toBeNull()
+    expect(container.querySelector('.newspaper-excerpt')?.textContent).toBe(excerpt)
+    expect(onSelect).not.toHaveBeenCalled()
   },
 )
 
+it('omits the excerpt for legacy records even when the reader body is cached', async () => {
+  await render({ ...item, contentLoaded: true })
+  expect(container.querySelector('.newspaper-excerpt')).toBeNull()
+  expect(container.textContent).not.toContain('Excerpt')
+})
+
 it('renders a longer excerpt for feature and lead stories without truncating the headline', async () => {
-  const story = { ...item, title: 'A complete headline', body: `<p>${'word '.repeat(150)}</p>` }
+  const story = { ...item, title: 'A complete headline', excerpt: 'word '.repeat(150).trim() }
   const excerptLength = () => container.querySelector('p')!.textContent!.length
   await render(story, 'brief')
   const briefLength = excerptLength()

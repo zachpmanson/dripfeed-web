@@ -27,7 +27,6 @@ function item(id = 42): NewsItem {
     starred: false,
 
     rtl: false,
-    intro: null,
   }
 }
 
@@ -107,6 +106,16 @@ it('uses the newspaper serif for the reader title without changing article typog
     "font-family: Charter, 'Bitstream Charter', 'Sitka Text', Cambria, serif",
   )
   expect(articleHtml).not.toContain('Paper Serif')
+})
+
+it('shows the synced byline as text in reader chrome and omits an absent author', async () => {
+  const author = 'Ada <News>'
+  await render([{ ...item(), author }])
+  expect(container.querySelector('article')?.textContent).toContain(`by ${author}`)
+  expect(container.querySelector('news')).toBeNull()
+  expect(container.querySelector('iframe')?.srcdoc).not.toContain(author)
+  await render()
+  expect(container.querySelector('article')?.textContent).not.toContain('by ')
 })
 
 it('reader Tabler filled/outline states preserve mark-read and star actions', async () => {

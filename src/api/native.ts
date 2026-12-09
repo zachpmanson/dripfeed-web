@@ -27,6 +27,8 @@ export interface ArticleRecord {
   published: number | null
   read: boolean
   starred: boolean
+  excerpt?: string
+  author?: string
 }
 
 export type Change = { seq: number; id: number } & (
@@ -77,7 +79,9 @@ const isArticle = (row: unknown) =>
   isString(row.url) &&
   (row.published === null || isInteger(row.published)) &&
   isBoolean(row.read) &&
-  isBoolean(row.starred)
+  isBoolean(row.starred) &&
+  (row.excerpt === undefined || isString(row.excerpt)) &&
+  (row.author === undefined || isString(row.author))
 const isCounts = (value: unknown) =>
   isRecord(value) &&
   Object.entries(value).every(([id, count]) => isId(Number(id)) && isCursor(count))

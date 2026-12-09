@@ -227,7 +227,7 @@ func TestFeedCredentialsMigrationRestartAndArtifacts(t *testing.T) {
 	keyFile, key := testKey(t)
 	db := dbForTest(t, path)
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 5 {
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 6 {
 		t.Fatalf("expected schema version 5, got %d: %v", version, err)
 	}
 	var logs bytes.Buffer

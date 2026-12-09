@@ -32,7 +32,7 @@ const item = (id: number): NewsItem =>
     url: `https://fixture.invalid/${id}`,
     body: '<p>Safe excerpt</p>',
     contentLoaded: true,
-    intro: null,
+    excerpt: 'Newspaper excerpt',
     unread: true,
     starred: false,
     pubDate: id * 1000,
@@ -140,6 +140,18 @@ it('switches presentation modes and preserves the preference through resize', as
   expect(container.querySelector('.item-list')).not.toBeNull()
   expect(container.querySelector('[aria-label="Back"]')).toBeNull()
   expect(localStorage.getItem('dripfeed.presentation')).toBe('list')
+})
+
+it('shows the lead excerpt before loading article detail', async () => {
+  localStorage.setItem('dripfeed.presentation', 'newspaper')
+  mocks.store!.pool[119] = { ...mocks.store!.pool[119], body: '', contentLoaded: false }
+  await render()
+  const lead = newspaper().querySelector('.newspaper-lead')!
+  expect(lead.querySelector('.newspaper-excerpt')?.textContent).toBe('Newspaper excerpt')
+  expect(container.querySelector('iframe')).toBeNull()
+  expect(mocks.store!.actions.openArticle).not.toHaveBeenCalled()
+  await click('.newspaper-lead [data-story-id]')
+  expect(mocks.store!.actions.openArticle).toHaveBeenCalledWith(120)
 })
 
 it('rebuilds newspaper positions after manual reload settles, not while clearing or syncing', async () => {

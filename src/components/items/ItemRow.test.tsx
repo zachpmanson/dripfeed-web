@@ -18,7 +18,6 @@ const item: NewsItem = {
   starred: false,
 
   rtl: false,
-  intro: null,
 }
 
 it('renders read and star state without an unread dot', () => {

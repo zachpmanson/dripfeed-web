@@ -29,7 +29,6 @@ function item(id: number, unread = true): NewsItem {
     starred: false,
 
     rtl: false,
-    intro: null,
   }
 }
 

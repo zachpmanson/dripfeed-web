@@ -18,7 +18,6 @@ const item = (id: number): NewsItem =>
     title: `Story ${id}`,
     url: `https://fixture.invalid/${id}`,
     body: '<p>Preview</p>',
-    intro: null,
     unread: true,
     starred: false,
     pubDate: 0,

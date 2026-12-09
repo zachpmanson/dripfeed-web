@@ -10,10 +10,10 @@ export interface NewsItem {
   attachmentUrl?: string
   unread: boolean
   starred: boolean
-  // Optional presentation data for local fixtures. The native API does not supply it.
+  // Optional plaintext metadata, independent of the reader body.
+  excerpt?: string
   author?: string | null
   rtl?: boolean
-  intro?: string | null
 }
 
 export interface NewsFeed {

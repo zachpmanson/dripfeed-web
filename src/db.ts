@@ -98,6 +98,8 @@ function readerItem(record: ArticleRecord): NewsItem {
     pubDate: record.published === null ? null : record.published * 1000,
     unread: !record.read,
     starred: record.starred,
+    excerpt: record.excerpt,
+    author: record.author,
     body: '',
   }
 }

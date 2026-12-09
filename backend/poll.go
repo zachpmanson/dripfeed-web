@@ -208,6 +208,17 @@ func parseFeed(body []byte) (*gofeed.Feed, error) {
 
 func (p poller) record(ctx context.Context, id int64, response fetched, parsed *gofeed.Feed, fetchErr error) error {
 	checked := p.now().Unix()
+	// Parse only the bounded incoming batch, before taking the DB connection.
+	var previews []articlePreview
+	if fetchErr == nil && parsed != nil {
+		previews = make([]articlePreview, min(len(parsed.Items), maxItems))
+		for i := range previews {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			previews[i] = previewForItem(parsed.Items[i])
+		}
+	}
 	return transact(ctx, p.db, func(tx *sql.Tx) error {
 		var fails int
 		if err := tx.QueryRowContext(ctx, `SELECT failures FROM feeds WHERE id=?`, id).Scan(&fails); err != nil {
@@ -237,8 +248,8 @@ WHERE id=? RETURNING `+feedCols, checked, clip(fetchErr.Error(), 200), fails, ch
 			iconURL = &icon
 			// Standard feeds normally list newest first; insert in reverse order
 			// so those entries also land first in ID-ordered history.
-			for i := min(len(parsed.Items), maxItems) - 1; i >= 0; i-- {
-				if err := insertItem(ctx, tx, id, parsed.Items[i], response.URL); err != nil {
+			for i := len(previews) - 1; i >= 0; i-- {
+				if err := insertItem(ctx, tx, id, parsed.Items[i], response.URL, previews[i]); err != nil {
 					return err
 				}
 			}
@@ -255,7 +266,7 @@ icon_url=coalesce(?,icon_url) WHERE id=? RETURNING `+feedCols,
 	})
 }
 
-func insertItem(ctx context.Context, tx *sql.Tx, feedID int64, item *gofeed.Item, base *url.URL) error {
+func insertItem(ctx context.Context, tx *sql.Tx, feedID int64, item *gofeed.Item, base *url.URL, preview articlePreview) error {
 	var published *int64
 	if item.PublishedParsed != nil {
 		value := item.PublishedParsed.Unix()
@@ -286,10 +297,10 @@ func insertItem(ctx context.Context, tx *sql.Tx, feedID int64, item *gofeed.Item
 		u.RawQuery, u.ForceQuery = "", false
 		contentBase = articleURL(u.String(), nil)
 	}
-	a, err := scanArticle(tx.QueryRowContext(ctx, `INSERT INTO articles(feed_id,item_key,title,url,published,content,content_base,image_url,attachment_url)
-SELECT ?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM articles WHERE feed_id=? AND item_key=?)
-RETURNING id,feed_id,title,url,published,is_read,starred`, feedID, itemKey, clip(item.Title, 512), link, published,
-		clip(content, 64<<10), contentBase, imageURL, attachment, feedID, itemKey))
+	a, err := scanArticle(tx.QueryRowContext(ctx, `INSERT INTO articles(feed_id,item_key,title,url,published,content,content_base,image_url,attachment_url,excerpt,author)
+SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM articles WHERE feed_id=? AND item_key=?)
+RETURNING `+articleReturning, feedID, itemKey, clip(item.Title, 512), link, published,
+		clip(content, 64<<10), contentBase, imageURL, attachment, preview.excerpt, preview.author, feedID, itemKey))
 	if errors.Is(err, errNotFound) {
 		return nil // No update to (or change log for) an existing item.
 	}

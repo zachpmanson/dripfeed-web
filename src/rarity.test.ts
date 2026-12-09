@@ -20,7 +20,6 @@ function item(id: number, feedId: number, pubDate: number | null): NewsItem {
     starred: false,
 
     rtl: false,
-    intro: null,
   }
 }
 
