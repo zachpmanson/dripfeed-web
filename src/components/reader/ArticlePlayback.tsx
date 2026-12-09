@@ -1,4 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 
 export type LoadPlayback = (
   id: number,
@@ -39,15 +40,26 @@ export function ArticlePlayback({
       URL.revokeObjectURL(url)
     }
   }, [])
-  // Layout cleanup runs at ownership change, before another view can paint.
-  useLayoutEffect(() => dispose, [dispose])
+  const clear = useCallback(
+    (message = '') => {
+      dispose()
+      setAsset(null)
+      setPending(false)
+      setStatus(message)
+    },
+    [dispose],
+  )
 
-  function clear(message = '') {
-    dispose()
-    setAsset(null)
-    setPending(false)
-    setStatus(message)
-  }
+  useLayoutEffect(() => {
+    // A bfcached document stays mounted: dispose and commit idle UI before it freezes.
+    const pagehide = () => flushSync(() => clear())
+    window.addEventListener('pagehide', pagehide)
+    return () => {
+      window.removeEventListener('pagehide', pagehide)
+      // Layout cleanup also runs at ownership change, before another view paints.
+      dispose()
+    }
+  }, [clear, dispose])
 
   async function show() {
     if (active.current || objectURL.current || !navigator.onLine) return

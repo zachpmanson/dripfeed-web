@@ -265,23 +265,49 @@ func completeMP3(ctx context.Context, b []byte) bool {
 	return frames >= 2
 }
 
-func completeMP4(ctx context.Context, b []byte) bool {
-	boxes := 0
-	next := func(b []byte) (kind string, payload, rest []byte) {
-		boxes++
-		if ctx.Err() != nil || boxes > 256 || len(b) < 8 {
-			return "", nil, nil
-		}
-		size, header := uint64(binary.BigEndian.Uint32(b)), uint64(8)
-		if size == 1 && len(b) >= 16 {
-			size, header = binary.BigEndian.Uint64(b[8:]), 16
-		}
-		if size < header || size > uint64(len(b)) {
-			return "", nil, nil // Reject implicit size-to-EOF as well.
-		}
-		return string(b[4:8]), b[header:size], b[size:]
+// MP4 walks only the known container path to a sample table, with a shared
+// box budget. Unknown boxes are opaque, not recursively scanned.
+type mp4Parser struct {
+	ctx   context.Context
+	boxes int
+}
+
+func (p *mp4Parser) next(b []byte) (kind string, payload, rest []byte) {
+	p.boxes++
+	if p.ctx.Err() != nil || p.boxes > 256 || len(b) < 8 {
+		return "", nil, nil
 	}
-	kind, ftyp, b := next(b)
+	size, header := uint64(binary.BigEndian.Uint32(b)), uint64(8)
+	if size == 1 && len(b) >= 16 {
+		size, header = binary.BigEndian.Uint64(b[8:]), 16
+	}
+	if size < header || size > uint64(len(b)) {
+		return "", nil, nil // Reject implicit size-to-EOF as well.
+	}
+	return string(b[4:8]), b[header:size], b[size:]
+}
+
+func (p *mp4Parser) children(b []byte, wanted map[string][]byte) bool {
+	for len(b) > 0 {
+		kind, payload, rest := p.next(b)
+		if kind == "" {
+			return false
+		}
+		if old, ok := wanted[kind]; ok {
+			if old != nil {
+				return false
+			}
+			wanted[kind] = payload
+		}
+		b = rest
+	}
+	return true
+}
+
+func completeMP4(ctx context.Context, b []byte) bool {
+	p := mp4Parser{ctx: ctx}
+	length := len(b)
+	kind, ftyp, b := p.next(b)
 	if kind != "ftyp" || len(ftyp) < 8 || len(ftyp) > 256 || len(ftyp)%4 != 0 {
 		return false
 	}
@@ -290,36 +316,199 @@ func completeMP4(ctx context.Context, b []byte) bool {
 	default:
 		return false
 	}
-	var moov, mdat bool
+	var moov []byte
+	var start, end uint64 // Absolute mdat payload bounds, not including its header.
 	for len(b) > 0 {
-		kind, payload, rest := next(b)
+		kind, payload, rest := p.next(b)
 		switch kind {
 		case "", "ftyp", "moof", "mfra":
 			return false
 		case "moov":
-			if moov {
+			if moov != nil || len(payload) == 0 {
 				return false
 			}
-			var track bool
-			for len(payload) > 0 {
-				child, contents, tail := next(payload)
-				if child == "" || child == "mvex" {
-					return false
-				}
-				track = track || (child == "trak" && len(contents) >= 8)
-				payload = tail
-			}
-			moov = track
-			if !moov {
-				return false
-			}
+			moov = payload
 		case "mdat":
-			if mdat || len(payload) == 0 {
+			if end != 0 || len(payload) == 0 {
 				return false
 			}
-			mdat = true
+			end = uint64(length - len(rest))
+			start = end - uint64(len(payload))
 		}
 		b = rest
 	}
-	return moov && mdat
+	if moov == nil || end == 0 {
+		return false
+	}
+	var movieHeader, track bool
+	for len(moov) > 0 {
+		kind, payload, rest := p.next(moov)
+		switch kind {
+		case "", "mvex":
+			return false
+		case "mvhd":
+			if movieHeader || !mp4Timescale(payload, 100, 112) {
+				return false
+			}
+			movieHeader = true
+		case "trak":
+			if p.sampleTrack(payload, start, end) {
+				track = true
+			}
+		}
+		moov = rest
+	}
+	return movieHeader && track && p.boxes <= 256 && ctx.Err() == nil
+}
+
+func mp4Timescale(b []byte, v0, v1 int) bool {
+	return len(b) >= v0 && b[0] == 0 && binary.BigEndian.Uint32(b[12:]) != 0 ||
+		len(b) >= v1 && b[0] == 1 && binary.BigEndian.Uint32(b[20:]) != 0
+}
+
+func (p *mp4Parser) sampleTrack(b []byte, start, end uint64) bool {
+	track := map[string][]byte{"tkhd": nil, "mdia": nil}
+	if !p.children(b, track) {
+		return false
+	}
+	h := track["tkhd"]
+	if !(len(h) >= 84 && h[0] == 0 || len(h) >= 96 && h[0] == 1) {
+		return false
+	}
+	media := map[string][]byte{"mdhd": nil, "hdlr": nil, "minf": nil}
+	if !p.children(track["mdia"], media) || !mp4Timescale(media["mdhd"], 24, 36) || len(media["hdlr"]) < 24 {
+		return false
+	}
+	var entryMin int
+	switch string(media["hdlr"][8:12]) {
+	case "vide":
+		entryMin = 78
+	case "soun":
+		entryMin = 28
+	default:
+		return false
+	}
+	info := map[string][]byte{"stbl": nil}
+	if !p.children(media["minf"], info) {
+		return false
+	}
+	table := map[string][]byte{"stsd": nil, "stts": nil, "stsc": nil, "stsz": nil, "stco": nil, "co64": nil}
+	if !p.children(info["stbl"], table) || (table["stco"] == nil) == (table["co64"] == nil) {
+		return false
+	}
+	d := table["stsd"]
+	if len(d) < 8 || binary.BigEndian.Uint32(d) != 0 {
+		return false
+	}
+	descriptions := binary.BigEndian.Uint32(d[4:])
+	if descriptions == 0 || descriptions > 256 {
+		return false
+	}
+	d = d[8:]
+	for i := uint32(0); i < descriptions; i++ {
+		kind, payload, rest := p.next(d)
+		if kind == "" || len(payload) < entryMin || binary.BigEndian.Uint16(payload[6:]) == 0 {
+			return false
+		}
+		d = rest
+	}
+	if len(d) != 0 {
+		return false
+	}
+	return p.sampleChunks(table, descriptions, start, end)
+}
+
+// Exact payload lengths fence all table reads. The file/body cap bounds every
+// table and every positive-size sample even for a constant-size sample table.
+func mp4Table(b []byte, width uint64) []byte {
+	if len(b) < 8 || binary.BigEndian.Uint32(b) != 0 {
+		return nil
+	}
+	n := uint64(binary.BigEndian.Uint32(b[4:]))
+	if n == 0 || n*width != uint64(len(b)-8) {
+		return nil
+	}
+	return b[8:]
+}
+
+func (p *mp4Parser) sampleChunks(table map[string][]byte, descriptions uint32, start, end uint64) bool {
+	sizes := table["stsz"]
+	if len(sizes) < 12 || binary.BigEndian.Uint32(sizes) != 0 {
+		return false
+	}
+	fixed := uint64(binary.BigEndian.Uint32(sizes[4:]))
+	samples := uint64(binary.BigEndian.Uint32(sizes[8:]))
+	sizes = sizes[12:]
+	if samples == 0 || samples > end-start || (fixed == 0 && samples*4 != uint64(len(sizes))) ||
+		(fixed != 0 && (len(sizes) != 0 || fixed*samples > end-start)) {
+		return false
+	}
+	times := mp4Table(table["stts"], 8)
+	chunks := mp4Table(table["stsc"], 12)
+	offsets, width := mp4Table(table["stco"], 4), 4
+	if table["co64"] != nil {
+		offsets, width = mp4Table(table["co64"], 8), 8
+	}
+	if times == nil || chunks == nil || offsets == nil || binary.BigEndian.Uint32(chunks) != 1 {
+		return false
+	}
+	var timed uint64
+	var duration bool
+	for i := 0; i < len(times); i += 8 {
+		if i%4096 == 0 && p.ctx.Err() != nil {
+			return false
+		}
+		count := binary.BigEndian.Uint32(times[i:])
+		timed += uint64(count)
+		duration = duration || binary.BigEndian.Uint32(times[i+4:]) != 0
+		if count == 0 || timed > samples {
+			return false
+		}
+	}
+	if timed != samples || !duration {
+		return false
+	}
+	var consumed, perChunk, total uint64
+	for chunk := uint32(1); len(offsets) > 0; chunk++ {
+		if chunk%1024 == 0 && p.ctx.Err() != nil {
+			return false
+		}
+		if len(chunks) != 0 && binary.BigEndian.Uint32(chunks) == chunk {
+			perChunk = uint64(binary.BigEndian.Uint32(chunks[4:]))
+			if entry := binary.BigEndian.Uint32(chunks[8:]); perChunk == 0 || entry == 0 || entry > descriptions {
+				return false
+			}
+			chunks = chunks[12:]
+		}
+		if perChunk > samples-consumed {
+			return false
+		}
+		size := fixed * perChunk
+		if fixed == 0 {
+			for i := uint64(0); i < perChunk; i++ {
+				if i%1024 == 0 && p.ctx.Err() != nil {
+					return false
+				}
+				n := binary.BigEndian.Uint32(sizes)
+				if n == 0 {
+					return false
+				}
+				size += uint64(n)
+				sizes = sizes[4:]
+			}
+		}
+		var offset uint64
+		if width == 4 {
+			offset = uint64(binary.BigEndian.Uint32(offsets))
+		} else {
+			offset = binary.BigEndian.Uint64(offsets)
+		}
+		total += size
+		if offset < start || offset > end || size > end-offset || total > end-start {
+			return false
+		}
+		consumed += perChunk
+		offsets = offsets[width:]
+	}
+	return len(chunks) == 0 && consumed == samples
 }

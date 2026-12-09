@@ -25,6 +25,8 @@ const silence = Buffer.alloc(417 * 120)
 for (let offset = 0; offset < silence.length; offset += 417) {
   silence.set([0xff, 0xfb, 0x90, 0xc0], offset)
 }
+// Share the same locally generated, nonfragmented asset as Go's signature test.
+const videoFixture = await readFile(new URL('../backend/testdata/playback.mp4', import.meta.url))
 const playbackPath = '/api/v1/articles/65/playback'
 // Article 78 belongs to the second feed and survives the feed-deletion test.
 const authPlaybackPath = '/api/v1/articles/78/playback'
@@ -130,7 +132,7 @@ try {
   let requireAuth = false
   let challenges = 0
   const authorized = []
-  let syntheticPlayback = false
+  let syntheticPlayback = null
   const playbackEvidence = []
   vite = await viteServer({
     server: { port, strictPort: true, proxy: { '^/api/v1(?:/|$)': { target } } },
@@ -161,15 +163,15 @@ try {
             if (!syntheticPlayback || req.url !== playbackPath) return next()
             req.resume()
             res.writeHead(200, {
-              'Content-Type': 'audio/mpeg',
-              'Content-Length': silence.length,
+              'Content-Type': syntheticPlayback.type,
+              'Content-Length': syntheticPlayback.body.length,
               'Cache-Control': 'no-store',
               'X-Content-Type-Options': 'nosniff',
               'Cross-Origin-Resource-Policy': 'same-origin',
               'Content-Disposition': 'attachment',
               'Content-Security-Policy': "sandbox; default-src 'none'",
             })
-            res.end(silence)
+            res.end(syntheticPlayback.body)
           })
         },
       },
@@ -255,34 +257,54 @@ try {
 
   // Replace only the API response for decode/seek; no publisher is contacted.
   const iframeBefore = await reader.locator('iframe').getAttribute('srcdoc')
-  syntheticPlayback = true
-  await playerButton('Load player').click()
-  const audio = reader.locator('audio[controls]')
-  await audio.waitFor({ state: 'attached' })
-  await page.waitForFunction(() => document.querySelector('audio')?.readyState >= 1)
-  assert.match(await audio.getAttribute('src'), /^blob:/)
   const playbackPosts = () => calls.filter((call) => call === `POST ${playbackPath}`).length
-  const postsBeforeSeek = playbackPosts()
-  await audio.evaluate(async (el) => {
-    if (!el.paused || !(el.duration > 2)) throw new Error('unexpected initial player state')
-    el.muted = true
-    await el.play()
-    if (el.paused) throw new Error('fixture failed to play')
-    el.pause()
-    async function seek(time) {
-      const sought = new Promise((resolve) => el.addEventListener('seeked', resolve, { once: true }))
-      el.currentTime = time
-      await sought
-      if (Math.abs(el.currentTime - time) > 0.2) throw new Error('fixture failed to seek')
-    }
-    await seek(1.8)
-    await seek(0.5)
-  })
-  assert.equal(playbackPosts(), postsBeforeSeek)
-  assert.equal(await reader.locator('iframe').getAttribute('srcdoc'), iframeBefore)
-  await playerButton('Hide player').click()
-  assert.equal(await audio.count(), 0)
-  syntheticPlayback = false
+  const decodedPlayback = []
+  for (const [tag, type, body] of [
+    ['audio', 'audio/mpeg', silence],
+    ['video', 'video/mp4', videoFixture],
+  ]) {
+    syntheticPlayback = { type, body }
+    const beforeLoad = playbackPosts()
+    await playerButton('Load player').click()
+    const selector = `${tag}[controls]`
+    const media = reader.locator(selector)
+    await media.waitFor({ state: 'attached' })
+    await page.waitForFunction((selector) => document.querySelector(selector)?.readyState >= 2, selector)
+    assert.match(await media.getAttribute('src'), /^blob:/)
+    assert.equal(playbackPosts(), beforeLoad + 1)
+    await media.evaluate(async (el) => {
+      if (!el.paused || !(el.duration > 2)) throw new Error('unexpected initial player state')
+      el.muted = true
+      await el.play()
+      if (el.paused) throw new Error('fixture failed to play')
+    })
+    await page.waitForFunction((selector) => {
+      const el = document.querySelector(selector)
+      if (!(el?.currentTime > 0.1)) return false
+      if (!(el instanceof HTMLVideoElement)) return true
+      const { totalVideoFrames, droppedVideoFrames } = el.getVideoPlaybackQuality()
+      return totalVideoFrames > droppedVideoFrames
+    }, selector)
+    decodedPlayback.push(await media.evaluate(async (el) => {
+      el.pause()
+      const seeks = []
+      for (const time of [1.8, 0.5]) {
+        const sought = new Promise((resolve) => el.addEventListener('seeked', resolve, { once: true }))
+        el.currentTime = time
+        await sought
+        if (Math.abs(el.currentTime - time) > 0.2) throw new Error('fixture failed to seek')
+        seeks.push(el.currentTime)
+      }
+      return { tag: el.localName, duration: el.duration, seeks, width: el.videoWidth, height: el.videoHeight }
+    }))
+    assert.equal(playbackPosts(), beforeLoad + 1)
+    assert.equal(await reader.locator('iframe').getAttribute('srcdoc'), iframeBefore)
+    await playerButton('Hide player').click()
+    assert.equal(await media.count(), 0)
+  }
+  assert.equal(decodedPlayback[1].width, 32)
+  assert.equal(decodedPlayback[1].height, 32)
+  syntheticPlayback = null
 
   const iconPath = '/api/v1/feeds/1/icon?revision=1'
   assert.equal((await ctx.request.get(`${origin}${iconPath}`)).status(), 403)
@@ -825,7 +847,7 @@ try {
           'off-page unread totals; bulk failure and retry, one change, independent-cache replay without off-page metadata, and star/body preservation',
           'full article: manual fallback, keyboard feed settings, explicit-open auto-load, native sanitizer, alternate body toggle',
           'media: opt-in raster decode, no publisher browser requests, variant isolation, safe attachment links',
-          'playback: real same-origin admission and local Basic gate; synthetic Blob MP3 decode and seek',
+          'playback: real same-origin admission and local Basic gate; Blob MP3 and nonfragmented MP4 decode and seek',
           'favicons: same-origin revision route, all three surfaces, persisted hide preference',
           'transient retry',
           'missing detail return',
@@ -834,7 +856,7 @@ try {
           'dismissed queued form never POSTs; an in-flight POST cannot close a newer form',
         ],
         calls,
-        media: { imageVariants, sameOriginIconRequests: iconCalls.length },
+        media: { imageVariants, sameOriginIconRequests: iconCalls.length, decodedPlayback },
         auth: { challenges, authorized },
         blocked,
         errors,

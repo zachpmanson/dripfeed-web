@@ -3,6 +3,7 @@ import { act, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { NewsItem } from '../../api/types'
+import { ArticlePlayback } from './ArticlePlayback'
 import { ItemView } from './ItemView'
 import ReaderHeader from './ReaderHeader'
 
@@ -313,5 +314,65 @@ it('only mounts trusted opt-in playback and disposes URLs on error, offline and 
     pause.mockRestore()
     reset.mockRestore()
     online.mockRestore()
+  }
+})
+
+it('disposes playback on pagehide and ignores a late result after a persisted restore', async () => {
+  const responses: ((blob: Blob) => void)[] = []
+  const load = vi.fn<(id: number, attachment: string, signal: AbortSignal) => Promise<Blob>>(
+    () => new Promise<Blob>((resolve) => responses.push(resolve)),
+  )
+  const blob = new Blob(['fixture'], { type: 'video/mp4' })
+  const create = vi.fn(() => 'blob:restored-fixture')
+  const revoke = vi.fn()
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL = create
+      static revokeObjectURL = revoke
+    },
+  )
+  const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  const reset = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+  try {
+    await act(async () => {
+      root.render(
+        <ArticlePlayback id={1} attachment="https://example.com/fixture.mp4" load={load} />,
+      )
+    })
+    const click = () => act(async () => container.querySelector('button')!.click())
+    const navigate = (type: 'pagehide' | 'pageshow') =>
+      act(async () => {
+        window.dispatchEvent(new PageTransitionEvent(type, { persisted: true }))
+      })
+    await click()
+    expect(container.textContent).toContain('Cancel player load')
+    await navigate('pagehide')
+    expect(load.mock.calls[0][2].aborted).toBe(true)
+    await navigate('pageshow')
+    expect(container.textContent).toBe('Load player')
+    expect(load).toHaveBeenCalledTimes(1)
+
+    await click()
+    await act(async () => responses[0](blob))
+    expect(create).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('Cancel player load')
+    expect(container.querySelector('video')).toBeNull()
+    await act(async () => responses[1](blob))
+    const video = container.querySelector('video')!
+    expect(video.getAttribute('src')).toBe('blob:restored-fixture')
+
+    await navigate('pagehide')
+    expect(pause).toHaveBeenCalledTimes(1)
+    expect(reset).toHaveBeenCalledTimes(1)
+    expect(video.getAttribute('src')).toBeNull()
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:restored-fixture')
+    await navigate('pageshow')
+    expect(container.querySelector('video')).toBeNull()
+    expect(container.textContent).toBe('Load player')
+    expect(load).toHaveBeenCalledTimes(2)
+  } finally {
+    reset.mockRestore()
+    pause.mockRestore()
   }
 })

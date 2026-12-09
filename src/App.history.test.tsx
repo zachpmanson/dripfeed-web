@@ -55,7 +55,7 @@ const deferred = () => {
 let root: Root
 let container: HTMLDivElement
 let paths: string[]
-const steps: [string, () => Response | Promise<Response>][] = []
+const steps: [string, (init?: RequestInit) => Response | Promise<Response>][] = []
 const server = (...script: typeof steps) => steps.push(...script)
 
 beforeEach(() => {
@@ -84,12 +84,12 @@ beforeEach(() => {
   history.replaceState(null, '', '/?view=all')
   paths = []
   steps.length = 0
-  vi.stubGlobal('fetch', async (input: string) => {
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = input.replace(/^\/api\/v1/, '')
     paths.push(path)
     const step = steps.shift()
     if (step?.[0] !== path) throw new Error(`Unexpected request: ${path}, expected ${step?.[0]}`)
-    return step[1]()
+    return step[1](init)
   })
   container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
@@ -188,6 +188,71 @@ it('tops up the visited feed in list mode, keeping its tail manual and its bodie
     '/articles/17',
     '/articles/17/fulltext',
   ])
+})
+
+it('removes loaded and pending playback on Back even when the same article becomes the preview', async () => {
+  const attachment = 'https://fixture.invalid/episode.mp3'
+  const playback = '/articles/70/playback'
+  const late = deferred()
+  let pendingSignal: AbortSignal | null | undefined
+  const media = () =>
+    new Response('fixture', { headers: { 'Content-Type': 'audio/mpeg', 'Content-Length': '7' } })
+  server(
+    [seed, () => json(bootstrap)],
+    [
+      '/articles/70',
+      () => json({ ...article(70), content: '<p>Cached body</p>', attachment_url: attachment }),
+    ],
+    ['/articles/70/fulltext', () => json({ html: '<p>Cached body</p>', base_url: feed.url })],
+    [playback, media],
+    [
+      playback,
+      (init) => {
+        pendingSignal = init?.signal
+        return late.response
+      },
+    ],
+  )
+  const create = vi.fn(() => 'blob:fixture')
+  const revoke = vi.fn()
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL = create
+      static revokeObjectURL = revoke
+    },
+  )
+  vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
+  vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
+  await mount()
+  await see('Entry 70')
+  await click('.item')
+  await see('Load player')
+  const frame = container.querySelector('iframe')
+  const expectPreview = () => {
+    expect(location.search).toBe('?view=all')
+    expect(container.querySelector('iframe')).toBe(frame)
+    expect(frame?.srcdoc).toContain('Cached body')
+    expect(container.querySelector(`[href="${attachment}"]`)).not.toBeNull()
+    expect(container.querySelector('audio, video')).toBeNull()
+    expect(container.textContent).not.toMatch(/(?:Load|Hide) player|Cancel player load/)
+  }
+  await clickButton('Load player')
+  await see('Hide player')
+  await back()
+  expectPreview()
+  expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:fixture')
+
+  await click('.item')
+  await clickButton('Load player')
+  await waitForUi(() => expect(pendingSignal?.aborted).toBe(false))
+  await back()
+  expect(pendingSignal?.aborted).toBe(true)
+  expectPreview()
+  await act(async () => late.respond(media()))
+  expectPreview()
+  expect(create).toHaveBeenCalledTimes(1)
+  expect(paths.filter((path) => path === playback)).toHaveLength(2)
 })
 
 it('drops a late first-page failure after another tab hydrates the same scope', async () => {

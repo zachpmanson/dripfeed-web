@@ -38,6 +38,27 @@ link, and favicon visibility in all three surfaces. Independent Go fixtures
 exercise RSS/Atom/Media RSS ingestion, ID scope, checked image transport,
 re-encoding, limits and icon caching using injected connections.
 
+Playback checks exercise the real Go admission and fail-closed transport, then
+serve known MP3 and MP4 bytes at the same-origin API boundary. Chromium verifies
+Blob playback, video frames, forward/backward seeks and no additional API calls
+while seeking. Go and Chromium share [`playback.mp4`](../backend/testdata/playback.mp4).
+It was generated locally from a moving test pattern (no downloaded media):
+
+```sh
+gst-launch-1.0 -q videotestsrc num-buffers=24 pattern=ball \
+  ! 'video/x-raw,format=I420,width=32,height=32,framerate=8/1' \
+  ! openh264enc gop-size=8 ! h264parse ! mp4mux fragment-duration=0 \
+  ! filesink location=backend/testdata/playback.mp4
+```
+
+Generation used GStreamer runtime/base/isomp4 1.28.7, OpenH264/parser plugins
+1.26.11 with OpenH264 2.6.0, and the already-installed `gst-launch-1.0` 1.26.11.
+The 2,909-byte file contains one 32×32 H.264 video track with 24 frames at 8 fps
+and a trailing `moov`; SHA-256:
+`1ef3e4e2f32a676d1814f499f61c30550192bc67a05d07e469b2c224b599b8e1`.
+The browser run needs a Chromium build with H.264 support; Go checks container
+structure, not decoder support.
+
 # Browser regression: article table centering
 
 `article-tables.mjs` renders the real `ItemView` with narrow, multi-column and

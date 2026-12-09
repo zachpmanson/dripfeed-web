@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -35,8 +36,27 @@ func TestPlaybackSignatures(t *testing.T) {
 	ftyp := playbackBox("ftyp", []byte("isom\x00\x00\x00\x00isom"))
 	mdat := playbackBox("mdat", []byte{1})
 	track := playbackBox("trak", playbackBox("free", nil))
-	moov := playbackBox("moov", track)
-	mp4 := bytes.Join([][]byte{ftyp, mdat, moov}, nil)
+	stub := bytes.Join([][]byte{ftyp, mdat, playbackBox("moov", track)}, nil)
+	mp4, err := os.ReadFile("testdata/playback.mp4") // Also decoded by Chromium in the native smoke.
+	if err != nil {
+		t.Fatal(err)
+	}
+	position := func(kind string) int {
+		t.Helper()
+		i := bytes.Index(mp4, []byte(kind))
+		if i < 4 {
+			t.Fatalf("fixture does not contain a %s box", kind)
+		}
+		return i
+	}
+	change := func(kind string, offset int, field string) []byte {
+		b := bytes.Clone(mp4)
+		copy(b[position(kind)+offset:], field)
+		return b
+	}
+	withMovieExtends := append(bytes.Clone(mp4), playbackBox("mvex", nil)...)
+	movie := position("moov") - 4 // Fixture has a trailing movie box.
+	binary.BigEndian.PutUint32(withMovieExtends[movie:], uint32(len(withMovieExtends)-movie))
 	for _, tc := range []struct {
 		name, kind string
 		body       []byte
@@ -48,10 +68,18 @@ func TestPlaybackSignatures(t *testing.T) {
 		{"single frame", "audio/mpeg", mp3[:417], false},
 		{"truncated frame", "audio/mpeg", mp3[:len(mp3)-1], false},
 		{"spoofed document", "audio/mpeg", []byte("<svg></svg>"), false},
-		{"mp4 trailing index", "video/mp4", mp4, true},
+		{"real MP4 trailing index", "video/mp4", mp4, true},
+		{"empty track stub", "video/mp4", stub, false},
 		{"truncated index", "video/mp4", mp4[:len(mp4)-1], false},
 		{"ftyp only", "video/mp4", ftyp, false},
-		{"fragmented", "video/mp4", bytes.Join([][]byte{ftyp, mdat, playbackBox("moov", append(bytes.Clone(track), playbackBox("mvex", nil)...))}, nil), false},
+		{"fragmented movie", "video/mp4", withMovieExtends, false},
+		{"fragment box", "video/mp4", append(bytes.Clone(mp4), playbackBox("moof", nil)...), false},
+		{"short nested box", "video/mp4", change("minf", -4, "\x00\x00\x00\x07"), false},
+		{"missing sample description", "video/mp4", change("stsd", 0, "free"), false},
+		{"empty sample table", "video/mp4", change("stsz", 12, "\x00\x00\x00\x00"), false},
+		{"inconsistent timing count", "video/mp4", change("stts", 12, "\x00\x00\x00\x01"), false},
+		{"chunk in header", "video/mp4", change("stco", 12, "\x00\x00\x00\x08"), false},
+		{"chunk runs past mdat", "video/mp4", change("stsz", 16, "\x00\x00\x10\x00"), false},
 		{"overflow box", "video/mp4", append(bytes.Clone(mp4), []byte("\x00\x00\x00\x01free\xff\xff\xff\xff\xff\xff\xff\xff")...), false},
 		{"wrong MIME", "application/octet-stream", mp4, false},
 	} {
