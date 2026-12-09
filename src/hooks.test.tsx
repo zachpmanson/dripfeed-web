@@ -52,7 +52,7 @@ async function mountReader() {
   let reader!: AppData
   const readyEpochs: string[] = []
   function Probe() {
-    const current = useStore({ kind: 'all' }, 'all')
+    const current = useStore({ kind: 'all' }, 'all', '')
     useLayoutEffect(() => {
       reader = current
       if (current.ready) readyEpochs.push(current.epoch!)
