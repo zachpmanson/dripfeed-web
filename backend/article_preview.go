@@ -55,14 +55,19 @@ func atomExcerptFormat(attrs []xml.Attr) excerptFormat {
 	}
 	kind = strings.ToLower(strings.TrimSpace(kind))
 	if strings.Contains(kind, "/") {
-		if media, _, err := mime.ParseMediaType(kind); err == nil {
-			kind = media
+		media, _, err := mime.ParseMediaType(kind)
+		if err != nil {
+			return excerptSkip
 		}
+		kind = media
 	}
 	switch kind {
 	case "html", "text/html", "xhtml", "application/xhtml+xml":
 		return excerptMarkup
-	case "", "text", "text/plain":
+	case "", "text":
+		return excerptPlain
+	}
+	if strings.HasPrefix(kind, "text/") && kind != "text/xml" && kind != "text/*" && !strings.HasSuffix(kind, "+xml") {
 		return excerptPlain
 	}
 	return excerptSkip

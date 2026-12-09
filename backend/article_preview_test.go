@@ -81,6 +81,11 @@ func TestPollArticlePreviewMetadata(t *testing.T) {
 			"<p>Plain & &lt;tag&gt;</p>", "", "<p>Plain & &lt;tag&gt;</p>",
 		},
 		{
+			"Atom markdown content without a summary", `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>urn:entry:test</id>
+<content type="text/markdown; charset=UTF-8">Desk notes: &lt;article&gt; &amp; more</content></entry></feed>`,
+			"Desk notes: <article> & more", "", "Desk notes: <article> & more",
+		},
+		{
 			"Atom XHTML summary", `<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>urn:entry:test</id>
 <summary type="xhtml"><div xmlns="http://www.w3.org/1999/xhtml"><p>One <em>two</em></p><p hidden="hidden">Ignore this</p><p>&lt;three&gt;</p></div></summary>
 <content type="html"><![CDATA[` + readerBody + `]]></content></entry></feed>`,
