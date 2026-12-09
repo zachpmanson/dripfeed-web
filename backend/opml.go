@@ -5,11 +5,11 @@ import (
 	"context"
 	"database/sql"
 	"encoding/xml"
-	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -64,14 +64,44 @@ var (
 	opmlDeclaration = regexp.MustCompile(`^version[ \t\r\n]*=[ \t\r\n]*("1\.0"|'1\.0')(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(?i:"utf-8"|'utf-8'))?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*("(?:yes|no)"|'(?:yes|no)'))?[ \t\r\n]*$`)
 	// encoding/xml checks names and quoted values but accepts adjacent attributes
 	// without the required separating whitespace. Check the raw start tag too.
-	opmlStartTag = regexp.MustCompile(`^<[^ \t\r\n/>]+(?:[ \t\r\n]+[^ \t\r\n=/>]+[ \t\r\n]*=[ \t\r\n]*(?:"[^"]*"|'[^']*'))*[ \t\r\n]*/?>$`)
+	opmlStartTag       = regexp.MustCompile(`^<[^ \t\r\n/>]+(?:[ \t\r\n]+[^ \t\r\n=/>]+[ \t\r\n]*=[ \t\r\n]*(?:"[^"]*"|'[^']*'))*[ \t\r\n]*/?>$`)
+	opmlAttrWhitespace = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ", "\t", " ")
+	// Look only at the authority, independently of whether the rest of the URL parses.
+	opmlUserinfo = regexp.MustCompile(`^(?:[A-Za-z][A-Za-z0-9+.-]*:)?//[^/?#]*@`)
 )
+
+func validXMLChar(r rune) bool {
+	return r == '\t' || r == '\n' || r == '\r' || r >= 0x20 && r <= 0xd7ff ||
+		r >= 0xe000 && r <= 0xfffd || r >= 0x10000 && r <= utf8.MaxRune
+}
+
+// RawToken checks reference syntax but replaces surrogate references with U+FFFD.
+// Check the original values in start tags and ordinary character data.
+func validOPMLReferences(raw []byte) bool {
+	for {
+		_, tail, ok := bytes.Cut(raw, []byte("&#"))
+		if !ok {
+			return true
+		}
+		digits, rest, ok := bytes.Cut(tail, []byte(";"))
+		if !ok {
+			return false
+		}
+		base := 10
+		if bytes.HasPrefix(digits, []byte("x")) {
+			base, digits = 16, digits[1:]
+		}
+		n, err := strconv.ParseUint(string(digits), base, 32)
+		if err != nil || !validXMLChar(rune(n)) {
+			return false
+		}
+		raw = rest
+	}
+}
 
 func parseOPML(data []byte) (out opmlCatalog, _ error) {
 	const malformed = invalid("expected a well-formed UTF-8 OPML document with one body")
-	if !utf8.Valid(data) || bytes.IndexFunc(data, func(r rune) bool {
-		return r < 0x20 && r != '\r' && r != '\n' && r != '\t' || r == 0xfffe || r == 0xffff
-	}) >= 0 {
+	if !utf8.Valid(data) || bytes.IndexFunc(data, func(r rune) bool { return !validXMLChar(r) }) >= 0 {
 		return out, malformed
 	}
 	data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
@@ -103,20 +133,23 @@ func parseOPML(data []byte) (out opmlCatalog, _ error) {
 			return out, invalid("OPML document has too many XML tokens")
 		}
 		depth := len(stack)
+		raw := data[start:d.InputOffset()]
 		switch token := token.(type) {
 		case xml.Directive:
 			return out, invalid("OPML must not contain DOCTYPE or other XML directives")
 		case xml.ProcInst:
-			raw := data[start:d.InputOffset()]
 			if start != 0 || token.Target != "xml" || len(raw) < 6 ||
 				!strings.ContainsRune(" \t\r\n", rune(raw[5])) || !opmlDeclaration.Match(token.Inst) {
 				return out, invalid("OPML must not contain XML processing instructions other than a UTF-8 XML declaration")
 			}
 		case xml.CharData:
+			if !bytes.HasPrefix(raw, []byte("<![CDATA[")) && !validOPMLReferences(raw) {
+				return out, malformed
+			}
 			if !inHead {
 				text := []byte(token)
 				if depth == 0 {
-					text = data[start:d.InputOffset()]
+					text = raw
 				}
 				if len(bytes.Trim(text, " \t\r\n")) != 0 {
 					return out, malformed
@@ -134,8 +167,19 @@ func parseOPML(data []byte) (out opmlCatalog, _ error) {
 			if depth >= maxOPMLDepth || len(token.Attr) > maxOPMLAttrs {
 				return out, invalid("OPML XML is too deeply nested or has too many attributes")
 			}
-			if !opmlStartTag.Match(data[start:d.InputOffset()]) {
+			if !opmlStartTag.Match(raw) || !validOPMLReferences(raw) {
 				return out, malformed
+			}
+			if len(token.Attr) != 0 && bytes.ContainsAny(raw, "\t\r\n") {
+				// Normalize before decoding so character references retain their values.
+				// Outside quotes this replacement only changes tag-separating whitespace.
+				d := xml.NewDecoder(strings.NewReader(opmlAttrWhitespace.Replace(string(raw))))
+				decoded, err := d.RawToken()
+				normalized, ok := decoded.(xml.StartElement)
+				if err != nil || !ok {
+					return out, malformed
+				}
+				token = normalized
 			}
 			next := frame{name: token.Name}
 			for _, attr := range token.Attr {
@@ -226,10 +270,11 @@ func parseOPML(data []byte) (out opmlCatalog, _ error) {
 				}
 				if rawURL, hasURL := attrs["xmlUrl"]; hasURL {
 					next.leaf = true
-					u, err := feedURL(strings.TrimSpace(rawURL))
-					if errors.Is(err, errFeedURLUserinfo) {
+					rawURL = strings.TrimSpace(rawURL)
+					if opmlUserinfo.MatchString(rawURL) {
 						return out, invalid("OPML feed URLs must not contain usernames or passwords")
 					}
+					u, err := feedURL(rawURL)
 					if err != nil {
 						out.skips.InvalidFeeds++
 						break

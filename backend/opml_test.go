@@ -135,10 +135,34 @@ func TestOPMLImportMergeAndReplay(t *testing.T) {
 	}
 }
 
+func TestOPMLAttributeWhitespaceAndLiteralReferences(t *testing.T) {
+	const document = `<opml><head><title><![CDATA[&#xD800; &#0;]]>&amp;#xD800;</title></head><body>
+<!-- &#xD800; &#0; -->` +
+		"<outline\n title='A\tB\rC\nD\r\nE&#9;F&#xA;G&#13;H\r&#10;I &#xFFFD; &#x10000;'/>" +
+		`</body></opml>`
+	catalog, err := parseOPML([]byte(document))
+	want := []string{"A B C D E\tF\nG\rH \nI \uFFFD \U00010000"}
+	if err != nil || !reflect.DeepEqual(catalog.folders, want) {
+		t.Fatalf("folders = %q, err = %v; want %q", catalog.folders, err, want)
+	}
+}
+
+func TestOPMLAtSignOutsideAuthority(t *testing.T) {
+	const document = `<opml><body>
+<outline xmlUrl="https://fixture.example.org/person@elsewhere.example.org?to=mail@elsewhere.example.org#tag@elsewhere.example.org"/>
+<outline xmlUrl="https://fixture.example.org/%ZZ?to=mail@elsewhere.example.org"/>
+</body></opml>`
+	catalog, err := parseOPML([]byte(document))
+	want := []opmlSubscription{{url: "https://fixture.example.org/person@elsewhere.example.org?to=mail@elsewhere.example.org"}}
+	if err != nil || !reflect.DeepEqual(catalog.feeds, want) || catalog.skips.InvalidFeeds != 1 {
+		t.Fatalf("catalog = %+v, err = %v; want feeds %+v and one invalid feed", catalog, err, want)
+	}
+}
+
 func TestOPMLImportRejectsBadDocumentsWithoutWriting(t *testing.T) {
 	db := dbForTest(t, filepath.Join(t.TempDir(), "opml.sqlite"))
 	api := newAPI(db, testOrigin, nil)
-	const prefix = `<opml><body><outline text="would otherwise be created"/>`
+	const prefix = `<opml><body><outline text="would otherwise be created"><outline xmlUrl="https://fixture.example.org/new"/></outline>`
 	const suffix = `</body></opml>`
 	for _, tc := range []struct{ name, body string }{
 		{"empty", ""},
@@ -156,11 +180,20 @@ func TestOPMLImportRejectsBadDocumentsWithoutWriting(t *testing.T) {
 		{"stylesheet", `<?xml-stylesheet href="https://fixture.example.org/"?>` + prefix + suffix},
 		{"doctype", `<!DOCTYPE opml SYSTEM "https://fixture.example.org/opml.dtd">` + prefix + suffix},
 		{"entity", prefix + `<outline text="&external;"/>` + suffix},
+		{"numeric control", prefix + `<outline text="&#0;"/>` + suffix},
+		{"numeric noncharacter", prefix + `<outline text="&#xFFFE;"/>` + suffix},
+		{"numeric above Unicode", prefix + `<outline text="&#x110000;"/>` + suffix},
+		{"surrogate in attribute", prefix + `<outline text="&#xD800;"/>` + suffix},
+		{"surrogate in head text", `<opml><head><title>&#57343;</title></head><body/></opml>`},
 		{"include", prefix + `<outline type="include" url="https://fixture.example.org/"/>` + suffix},
 		{"link", prefix + `<outline type="link" url="https://fixture.example.org/"/>` + suffix},
 		{"xinclude", `<opml><head xmlns:x="http://www.w3.org/2001/XInclude"><x:include/></head><body/></opml>`},
 		{"xml base", prefix + `<outline xml:base="https://fixture.example.org/"/>` + suffix},
-		{"userinfo", prefix + `<outline xmlUrl="https://user:fixture-password@fixture.example.org/feed"/>` + suffix},
+		{"userinfo", prefix + `<outline xmlUrl="https://fixture-user:fixture-password@fixture.example.org/feed"/>` + suffix},
+		{"userinfo over URL limit", prefix + `<outline xmlUrl="https://fixture-user:fixture-password@fixture.example.org/` + strings.Repeat("x", maxFeedURL) + `"/>` + suffix},
+		{"userinfo with invalid port", prefix + `<outline xmlUrl="https://fixture-user:fixture-password@fixture.example.org:invalid/feed"/>` + suffix},
+		{"userinfo with invalid path", prefix + `<outline xmlUrl="https://fixture-user:fixture-password@fixture.example.org/%ZZ"/>` + suffix},
+		{"empty userinfo in relative authority", prefix + `<outline xmlUrl="//&#64;fixture.example.org/feed"/>` + suffix},
 		{"oversized", prefix + strings.Repeat(" ", maxOPMLBytes) + suffix},
 		{"deep", prefix + strings.Repeat(`<outline text="a">`, maxOPMLDepth) + strings.Repeat(`</outline>`, maxOPMLDepth) + suffix},
 		{"many outlines", prefix + strings.Repeat(`<outline text="a"/>`, maxOPMLOutlines) + suffix},
@@ -173,9 +206,14 @@ func TestOPMLImportRejectsBadDocumentsWithoutWriting(t *testing.T) {
 			}
 		})
 	}
-	s, err := bootstrap(context.Background(), db, 0)
+	ctx := context.Background()
+	s, err := bootstrap(ctx, db, 0)
 	if err != nil || s.Cursor != 0 || len(s.Feeds) != 0 || len(s.Folders) != 0 {
 		t.Fatalf("rejected inputs wrote: %+v %v", s, err)
+	}
+	p, err := changes(ctx, db, 0, 10)
+	if err != nil || len(p.Changes) != 0 {
+		t.Fatalf("rejected inputs emitted events: %+v %v", p, err)
 	}
 }
 
