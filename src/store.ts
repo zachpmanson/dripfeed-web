@@ -138,6 +138,17 @@ export function loadHistory(
   return enqueue(async () => {
     let current = await dbHistoryState(scope.key)
     const before = current.before
+    // A failed response never reaches the commit check. Check the same page
+    // against the shared mirror before offering to retry it.
+    const stillOwnsPage = async () => {
+      const latest = await dbHistoryState(scope.key)
+      return (
+        canRequest() &&
+        latest.checkpoint?.epoch === epoch &&
+        !latest.checkpoint.restoreRequired &&
+        latest.before === before
+      )
+    }
     // A queued first-page intent must not become a tail request if another
     // visit/tab hydrated the scope before this operation reached the queue.
     try {
@@ -157,9 +168,11 @@ export function loadHistory(
         // advance the other tab's bookmark or carry the request into a new epoch.
         if (attempt === 0) current = await dbHistoryState(scope.key)
       }
-      return 'conflict' as const
+      if (await stillOwnsPage()) return 'conflict' as const
+    } catch (error) {
+      if (await stillOwnsPage()) throw error
     } finally {
-      // Even if neither attempt commits, the other tab's snapshot is newer.
+      // Even if neither attempt commits, the other tab's snapshot may be newer.
       publish()
     }
   })

@@ -190,6 +190,31 @@ it('tops up the visited feed in list mode, keeping its tail manual and its bodie
   ])
 })
 
+it('drops a late first-page failure after another tab hydrates the same scope', async () => {
+  const { dbApplyHistory, dbCheckpoint } = await import('./db')
+  const { historyScope } = await import('./api/native')
+  const first = deferred()
+  server([seed, () => json(bootstrap)], [feedPage, () => first.response])
+  await mount()
+  await see('Entry 70')
+  await click('[data-feed-id="3"]')
+  await waitForUi(() => expect(paths).toEqual([seed, feedPage]))
+
+  // Write directly to the shared mirror, with no notification to this tab.
+  const scope = historyScope({ kind: 'feed', id: 3 }, 'all')
+  expect(
+    await dbApplyHistory((await dbCheckpoint())!, scope.key, undefined, page([article(25)], 25)),
+  ).toBe(true)
+  await act(async () =>
+    first.respond(Response.json({ error: 'Late page failure' }, { status: 503 })),
+  )
+  await see('Entry 25')
+  await see('Load more')
+  expect(container.textContent).not.toContain('Retry loading items')
+  expect(container.querySelector('[role="alert"]')).toBeNull()
+  expect(paths).toEqual([seed, feedPage])
+})
+
 it('shows loading, retry and confirmed empty in newspaper folder unread, then discovers older stars and unread', async () => {
   localStorage.setItem('dripfeed.presentation', 'newspaper')
   localStorage.setItem('dripfeed.showMode', 'unread')
@@ -197,6 +222,7 @@ it('shows loading, retry and confirmed empty in newspaper folder unread, then di
   server(
     [seed, () => json(bootstrap)],
     [folderUnread, () => first.response],
+    [replay, () => json(ready)],
     [folderUnread, () => json(page())],
     [stars, () => json(page([article(19, { starred: true, read: true })], 19))],
     [unread, () => json(page([article(18)]))],
@@ -209,8 +235,16 @@ it('shows loading, retry and confirmed empty in newspaper folder unread, then di
   await act(async () => first.respond(Response.json({ error: 'Unavailable' }, { status: 503 })))
   await see('Could not load matching items.')
   expect(paths).toEqual([seed, folderUnread])
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('Unavailable')
+  await click('[aria-label^="Refresh now"]')
+  await waitForUi(() => {
+    expect(paths).toEqual([seed, folderUnread, replay])
+    expect(container.querySelector('button.syncing')).toBeNull()
+  })
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('Unavailable')
   await clickButton('Retry loading items')
   await see('No matching items.')
+  expect(container.querySelector('[role="alert"]')).toBeNull()
   await clickButton('Starred')
   await see('Entry 19')
   expect(container.querySelector('[data-story-id="19"]')).not.toBeNull()
@@ -218,7 +252,31 @@ it('shows loading, retry and confirmed empty in newspaper folder unread, then di
   await see('Entry 18')
   await back()
   await see('Entry 19') // A hydrated scope with a live cursor is not auto-paged on return.
-  expect(paths).toEqual([seed, folderUnread, folderUnread, stars, unread])
+  expect(paths).toEqual([seed, folderUnread, replay, folderUnread, stars, unread])
+})
+
+it('preserves an unrelated write error when an explicit paging retry succeeds', async () => {
+  localStorage.setItem('dripfeed.presentation', 'newspaper')
+  server(
+    [seed, () => json(bootstrap)],
+    [feedPage, () => Response.json({ error: 'Page failed' }, { status: 503 })],
+    [replay, () => json(ready)],
+    ['/articles/70', () => Response.json({ error: 'Write failed' }, { status: 503 })],
+    [feedPage, () => json(page([article(25)], 25))],
+  )
+  await mount()
+  await see('Entry 70')
+  await click('[data-feed-id="3"]')
+  await see('Retry loading items')
+  await click('[aria-label="Star: Entry 70"]')
+  await see('Write failed')
+  await clickButton('Retry loading items')
+  await see('Entry 25')
+  await see('Load more')
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain('Write failed')
+  await click('[aria-label="Dismiss error"]')
+  expect(container.querySelector('[role="alert"]')).toBeNull()
+  expect(paths).toEqual([seed, feedPage, replay, '/articles/70', feedPage])
 })
 
 it('activates a separate feed-unread page when the show mode changes', async () => {

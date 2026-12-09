@@ -255,7 +255,7 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
   const scope = useMemo(() => historyScope(view, showMode), [view, showMode])
   const owner = snapshot.epoch
   const canPage = useCallback(() => epoch.current === owner && canRequest(), [canRequest, owner])
-  const historyPaging = useHistoryPaging({
+  const { pagingError, dismissPagingError, ...historyPaging } = useHistoryPaging({
     epoch: owner,
     scope,
     before: snapshot.history.get(scope.key),
@@ -269,7 +269,6 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
           snapshot.feeds.some((feed) => feed.folderId === view.id))),
     discover: view.kind !== 'all',
     canRequest: canPage,
-    report,
   })
 
   const mutate: RunMutation = useCallback(
@@ -315,10 +314,11 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
     feeds: new Map(snapshot.feeds.map((feed) => [feed.id, feed])),
     folders: snapshot.folders,
     ...historyPaging,
-    error,
+    // Sync/write errors and paging errors have separate lifetimes.
+    error: error ?? pagingError,
     authFailure,
     syncing,
-    actions,
+    actions: { ...actions, clearError: error !== null ? actions.clearError : dismissPagingError },
     mutate,
   }
 }
