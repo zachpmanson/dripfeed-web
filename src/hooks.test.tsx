@@ -5,7 +5,7 @@ import { act, StrictMode, useLayoutEffect } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AppData } from './hooks'
-import type { Bootstrap } from './api/native'
+import type { ArticleRecord, Bootstrap, ChangePage } from './api/native'
 
 const bootstrap = (cursor: number): Bootstrap => ({
   cursor,
@@ -34,6 +34,7 @@ beforeEach(() => {
       constructor() {
         deliverHint = (owner) => this.onmessage?.({ data: owner })
       }
+      postMessage() {} // Local notifications must not depend on a broadcast echo.
       close() {
         this.onmessage = undefined
       }
@@ -159,4 +160,321 @@ it('keeps current B visible and does not recheck the API on an unrelated A hint'
   expect(reader()).toMatchObject({ ready: true, epoch: b, offline: false })
   expect(readyEpochs).not.toContain(a.epoch)
   expect(fetch).toHaveBeenCalledTimes(1)
+})
+
+const row: ArticleRecord = {
+  id: 9,
+  feed_id: 3,
+  title: 'Article',
+  url: 'https://example.test/article',
+  published: null,
+  read: false,
+  starred: false,
+}
+const seed: Bootstrap = {
+  ...bootstrap(4),
+  feeds: [
+    {
+      id: 3,
+      url: 'https://example.test/feed',
+      folder_id: null,
+      title: 'Feed',
+      source_title: 'Feed',
+      last_checked: null,
+      last_success: null,
+      poll_error: '',
+    },
+  ],
+  articles: [row],
+  unread_counts: { 3: 12 },
+}
+const changes = (cursor: number, count = 12): ChangePage => ({
+  cursor,
+  has_more: false,
+  changes: [],
+  unread_counts: { 3: count },
+})
+const changed = (cursor: number, flags: Partial<ArticleRecord>, count: number): ChangePage => ({
+  ...changes(cursor, count),
+  changes: [
+    { seq: cursor, id: row.id, kind: 'article', op: 'upsert', record: { ...row, ...flags } },
+  ],
+})
+const replayPath = (cursor: number) => `/changes?after=${cursor}&limit=200`
+const patchPath = '/articles/9'
+
+function holdResponse() {
+  const started = deferred<void>()
+  const result = deferred<Response>()
+  return {
+    started: started.promise,
+    release: result.resolve,
+    respond: () => {
+      started.resolve()
+      return result.promise
+    },
+  }
+}
+
+function mockFlagsServer(
+  ...next: (readonly [path: string, respond: () => Response | Promise<Response>, body?: object])[]
+) {
+  const replies = new Map<string, typeof next>()
+  for (const step of next) {
+    const queue = replies.get(step[0]) ?? []
+    queue.push(step)
+    replies.set(step[0], queue)
+  }
+  const fetch = vi.fn(async (url: string, init: RequestInit) => {
+    const path = url.replace('/api/v1', '')
+    if (path === '/bootstrap?recent=10') return Response.json(seed)
+    const step = replies.get(path)?.shift()
+    if (!step && path.startsWith('/changes')) {
+      throw new Error(`Unexpected replay request: ${path}`)
+    }
+    expect(step, `Unexpected request: ${path}`).toBeDefined()
+    expect(init.method).toBe(step![2] ? 'PATCH' : 'GET')
+    if (step![2]) expect(JSON.parse(String(init.body))).toEqual(step![2])
+    return step![1]()
+  })
+  vi.stubGlobal('fetch', fetch)
+  return {
+    patches: () => fetch.mock.calls.filter(([, init]) => init.method === 'PATCH'),
+    done: () => expect([...replies.values()].flat()).toEqual([]),
+  }
+}
+
+async function flagsReader() {
+  // Control the startup API boundary too instead of relying on act to drain IDB.
+  const db = await import('./db')
+  const read = db.dbGetReaderSnapshot
+  const captured = deferred<void>()
+  const release = deferred<void>()
+  vi.spyOn(db, 'dbGetReaderSnapshot').mockImplementationOnce(async () => {
+    const snapshot = await read()
+    captured.resolve()
+    await release.promise
+    return snapshot
+  })
+  const { reader } = await mountReader()
+  await captured.promise
+  await act(async () => {
+    const startup = reader().actions.syncNow()
+    release.resolve()
+    expect(await startup).toBe(true)
+  })
+  const flags = () => {
+    const { unread, starred } = reader().pool[0]
+    return [unread, starred, reader().feeds.get(3)?.unreadCount]
+  }
+  const readAs = (unread: boolean) => reader().actions.setRead(reader().pool[0], unread)
+  const star = () => reader().actions.setStar(reader().pool[0], true)
+  return { reader, db, flags, readAs, star }
+}
+
+it('rolls back only the failed latest field over an earlier commit and a pending independent star', async () => {
+  const setRead = holdResponse()
+  const setUnread = holdResponse()
+  const setStarred = holdResponse()
+  const server = mockFlagsServer(
+    [replayPath(4), () => Response.json(changes(4))],
+    [patchPath, setRead.respond, { read: true }],
+    [replayPath(4), () => Response.json(changed(5, { read: true }, 11))],
+    [replayPath(5), () => Response.json(changes(5, 11))],
+    [patchPath, setUnread.respond, { read: false }],
+    [replayPath(5), () => Response.json(changes(5, 11))],
+    [patchPath, setStarred.respond, { starred: true }],
+    [replayPath(5), () => Response.json(changed(6, { read: true, starred: true }, 11))],
+  )
+  const { reader, db, flags, readAs, star } = await flagsReader()
+  let first!: Promise<void>
+  await act(async () => {
+    first = readAs(false)
+    await setRead.started
+  })
+  expect(flags()).toEqual([false, false, 11])
+  expect(await db.dbGetReaderSnapshot()).toMatchObject({
+    items: [{ unread: true, starred: false }],
+    feeds: [{ unreadCount: 12 }],
+  })
+
+  let second!: Promise<void>
+  let third!: Promise<void>
+  act(() => {
+    second = readAs(true)
+    third = star()
+  })
+  expect(flags()).toEqual([true, true, 12])
+  await act(async () => {
+    setRead.release(Response.json({ ...row, read: true }))
+    await first
+    await setUnread.started
+  })
+  expect(flags()).toEqual([true, true, 12])
+  await act(async () => {
+    setUnread.release(Response.json({ error: 'Could not mark unread' }, { status: 503 }))
+    await second
+    await setStarred.started
+  })
+  expect(flags()).toEqual([false, true, 11])
+  expect(reader().error).toBe('Could not mark unread')
+  await act(async () => {
+    setStarred.release(Response.json({ ...row, read: true, starred: true }))
+    await third
+  })
+  expect(flags()).toEqual([false, true, 11])
+  server.done()
+})
+
+it('does not double count an interrupted partial replay or let it settle a successful write', async () => {
+  const tail = holdResponse()
+  const finish = holdResponse()
+  const server = mockFlagsServer(
+    [replayPath(4), () => Response.json(changes(4))],
+    [patchPath, () => Response.json({ ...row, read: true }), { read: true }],
+    [
+      replayPath(4),
+      () =>
+        Response.json({ ...changed(5, { read: true }, 11), has_more: true, unread_counts: null }),
+    ],
+    [replayPath(5), tail.respond],
+    [replayPath(5), finish.respond],
+  )
+  const { reader, db, flags, readAs } = await flagsReader()
+  let write!: Promise<void>
+  await act(async () => {
+    write = readAs(false)
+    await tail.started
+  })
+  expect(await db.dbGetReaderSnapshot()).toMatchObject({
+    cursor: 5,
+    partial: true,
+    items: [{ unread: false }],
+    feeds: [{ unreadCount: 12 }],
+  })
+  expect(flags()).toEqual([false, false, 11])
+  await act(async () => {
+    tail.release(Response.json({}, { status: 503 }))
+    await write
+  })
+  expect(flags()).toEqual([false, false, 11])
+  expect(reader().error).toBeTruthy()
+
+  let sync!: Promise<boolean>
+  await act(async () => {
+    sync = reader().actions.syncNow()
+    await finish.started
+  })
+  // A subsequent server-side change wins, even when the final flag does not
+  // match the optimistic target. The full aggregate includes unloaded rows.
+  await act(async () => {
+    finish.release(Response.json(changed(6, { read: false }, 14)))
+    expect(await sync).toBe(true)
+  })
+  expect(flags()).toEqual([true, false, 14])
+  server.done()
+})
+
+it.each(['offline', 'auth', 'restore'] as const)(
+  'quarantines queued intents at the %s boundary',
+  async (boundary) => {
+    const setRead = holdResponse()
+    const attempted = deferred<void>()
+    const server = mockFlagsServer(
+      [replayPath(4), () => Response.json(changes(4))],
+      [patchPath, setRead.respond, { read: true }],
+      ...(boundary === 'offline'
+        ? [[replayPath(4), () => Response.json(changed(5, { read: true }, 11))] as const]
+        : []),
+    )
+    const { reader, db, flags, readAs, star } = await flagsReader()
+    const checkpoint = (await db.dbCheckpoint())!
+    let write!: Promise<void>
+    let queued!: Promise<void>
+    await act(async () => {
+      write = readAs(false)
+      queued = star()
+      await setRead.started
+    })
+    expect(flags()).toEqual([false, true, 11])
+    await act(async () => {
+      if (boundary === 'restore') {
+        // Simulate a different tab fencing and replacing the mirror while the
+        // PATCH is on the wire. Delay the reply until the hint was validated.
+        expect(await db.dbRequireRestore(checkpoint)).toBe(true)
+        expect(await db.dbBootstrap(await db.dbCheckpoint(), seed)).toBe(true)
+        const check = db.dbCheckpoint
+        vi.spyOn(db, 'dbCheckpoint').mockImplementationOnce(async () => {
+          const current = await check()
+          attempted.resolve()
+          return current
+        })
+        deliverHint(checkpoint.epoch)
+        await attempted.promise
+      } else if (boundary === 'offline') {
+        window.dispatchEvent(new Event('offline'))
+      } else {
+        setRead.release(Response.json({}, { status: 401 }))
+        await write
+      }
+    })
+    expect(reader()).toMatchObject(
+      boundary === 'offline'
+        ? { ready: true, offline: true }
+        : boundary === 'auth'
+          ? { authFailure: 401 }
+          : { ready: false },
+    )
+    expect(flags()).toEqual([true, false, 12])
+    await act(async () => {
+      if (boundary === 'offline') setRead.release(Response.json({ ...row, read: true }))
+      if (boundary === 'restore') setRead.release(Response.json({}, { status: 404 }))
+      await Promise.all([write, queued])
+    })
+    expect(reader().pool[0].starred).toBe(false)
+    expect(server.patches()).toHaveLength(1)
+    server.done()
+  },
+)
+
+it('settles against a competing tab’s cursor without admitting a delayed preflight snapshot', async () => {
+  const overlap = holdResponse()
+  const server = mockFlagsServer(
+    [replayPath(4), () => Response.json(changes(4, 13))],
+    [patchPath, () => Response.json({ ...row, starred: true }), { starred: true }],
+    [replayPath(4), overlap.respond],
+    [replayPath(5), () => Response.json(changes(5, 17))],
+    [replayPath(5), () => Response.json(changes(5, 17))],
+  )
+  const { reader, db, flags, star } = await flagsReader()
+  const read = db.dbGetReaderSnapshot
+  const captured = deferred<Awaited<ReturnType<typeof read>>>()
+  const stale = deferred<void>()
+  vi.spyOn(db, 'dbGetReaderSnapshot').mockImplementationOnce(async () => {
+    const snapshot = await read()
+    captured.resolve(snapshot)
+    await stale.promise
+    return snapshot
+  })
+  let write!: Promise<void>
+  await act(async () => {
+    write = star()
+    await overlap.started
+    expect(await captured.promise).toMatchObject({ cursor: 4, feeds: [{ unreadCount: 13 }] })
+  })
+  expect(flags()).toEqual([true, true, 12])
+  await act(async () => {
+    // The held response still expects cursor 4. Another tab reaches cursor 5
+    // first and sees a remote unstar, even though the local PATCH succeeded.
+    expect(await db.dbApplyChanges((await db.dbCheckpoint())!, changed(5, {}, 17))).toEqual({
+      changed: true,
+    })
+    overlap.release(Response.json(changed(5, { starred: true }, 13)))
+    await write
+    expect(await reader().actions.syncNow()).toBe(true)
+  })
+  expect(flags()).toEqual([true, false, 17])
+  await act(async () => stale.resolve())
+  expect(flags()).toEqual([true, false, 17])
+  server.done()
 })

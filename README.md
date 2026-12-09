@@ -97,15 +97,19 @@ unread totals. Older bundles do not replay bulk reads and are not supported.
 - **Show feed icons** in Settings controls the sidebar, list and newspaper.
   When enabled, Dripfeed may fetch feed-declared icons through its bounded
   server-side image fetcher. Missing and unsupported icons use the RSS glyph.
-- Read/unread and star/unstar are explicit server writes. The mirror is updated
-  from the change log after confirmation. **Mark all as read** in a feed's menu
-  marks its entire stored history read without fetching older entries or changing
-  stars. Manual Refresh and background sync check for remote updates, but do not
-  force a feed poll.
+- Read/unread and star/unstar update this tab immediately. If a write fails,
+  only that change is rolled back. If the write succeeds but sync is interrupted,
+  the tab keeps showing the change until it can catch up. Only the server's
+  change log updates the browser's persisted article flags and unread totals.
+  **Mark all as read** still waits for sync and marks a feed's entire stored
+  history read without fetching older entries or changing stars. Manual Refresh
+  and background sync check for remote updates, but do not force a feed poll.
 - If the app shell loads but the initial API request cannot reach the server, a
   previously populated browser profile can read cached metadata and bodies in
   **Offline · Read-only** mode. Uncached bodies and history need a connection.
-  Refresh or reconnect to resume writes after a successful sync. Explicit denial,
+  If a new tab opens offline after an interrupted sync, the cached unread totals
+  are from the last completed sync and may lag article flags. Refresh or reconnect
+  to resume writes after a successful sync. Explicit denial,
   cache restore and incompatible API responses do not unlock the cache. Use a
   trusted browser profile: its IndexedDB already holds this data. This does not
   bypass Caddy for API requests or make the shell load offline.

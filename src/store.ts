@@ -34,14 +34,20 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 const listeners = new Set<(fencedEpoch?: string) => void>()
+type ReplayEvent = { epoch: string; cursor: number } | { epoch: string; cursor?: never }
+const replayListeners = new Set<(event: ReplayEvent) => void>()
 let restoreChannel: BroadcastChannel | undefined
 const openRestoreChannel = () =>
   typeof BroadcastChannel === 'function'
     ? new BroadcastChannel(`${NATIVE_DB_NAME}:restore-fence`)
     : undefined
 
-export function onStoreChange(listener: (fencedEpoch?: string) => void) {
+export function onStoreChange(
+  listener: (fencedEpoch?: string) => void,
+  onReplay?: (event: ReplayEvent) => void,
+) {
   listeners.add(listener)
+  if (onReplay) replayListeners.add(onReplay)
   if (!restoreChannel) {
     restoreChannel = openRestoreChannel()
     if (restoreChannel) {
@@ -52,6 +58,7 @@ export function onStoreChange(listener: (fencedEpoch?: string) => void) {
   }
   return () => {
     listeners.delete(listener)
+    if (onReplay) replayListeners.delete(onReplay)
     if (!listeners.size) {
       restoreChannel?.close()
       restoreChannel = undefined
@@ -106,6 +113,7 @@ async function replay(checkForOffline = false) {
         // Notify only after the fence commits, not for a late 409 or a fence
         // that another tab already installed. Receivers never rebroadcast.
         broadcastRestoreFence(checkpoint.epoch)
+        for (const listener of replayListeners) listener({ epoch: checkpoint.epoch })
         if (checkForOffline) publish(checkpoint.epoch)
       }
       continue
@@ -115,6 +123,12 @@ async function replay(checkForOffline = false) {
     allowWarmCache = false
     const applied = await dbApplyChanges(checkpoint, page)
     if (!applied) continue
+    // A completed local replay, even an empty one, can confirm writes that
+    // preceded it in the queue. Intermediate pages do not carry aligned totals.
+    if (!page.has_more) {
+      for (const listener of replayListeners)
+        listener({ epoch: checkpoint.epoch, cursor: page.cursor })
+    }
     if (applied.changed) publish()
     if (!page.has_more) return
   }

@@ -3,6 +3,12 @@ import { apiErrorMessage, authStatus, needsSignIn, subscribeAuth } from './api/c
 import { historyScope, updateArticle } from './api/native'
 import { dbCheckpoint, dbGetReaderSnapshot, type ReaderSnapshot } from './db'
 import {
+  awaitingSnapshot,
+  projectArticleFlags,
+  type ArticleFlag,
+  type PendingFlag,
+} from './articleFlags'
+import {
   loadArticle,
   loadFulltext,
   loadArticleImages,
@@ -46,6 +52,19 @@ export interface ReaderActions {
 
 export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
   const [snapshot, setSnapshot] = useState(empty)
+  const admitted = useRef(empty)
+  const [pendingFlags, setPendingFlags] = useState<PendingFlag[]>([])
+  const flags = useRef<PendingFlag[]>([])
+  const flagGeneration = useRef(0)
+  const localFlagFence = useRef<string>()
+  const replaceFlags = useCallback((next: PendingFlag[]) => {
+    flags.current = next
+    setPendingFlags(next)
+  }, [])
+  const forgetFlags = useCallback(() => {
+    flagGeneration.current += 1
+    if (flags.current.length) replaceFlags([])
+  }, [replaceFlags])
   const [resetCount, setResetCount] = useState(0)
   const [syncing, setSyncing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -70,19 +89,38 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
       setError(message)
     }
   }, [])
-  const changeMode = useCallback((next: typeof mode) => {
-    access.current = next
-    setMode(next)
-  }, [])
+  const changeMode = useCallback(
+    (next: typeof mode) => {
+      if (next !== 'online') forgetFlags()
+      access.current = next
+      setMode(next)
+    },
+    [forgetFlags],
+  )
   const canRequest = useCallback(
     () => active.current && access.current === 'online' && !needsSignIn(),
     [],
   )
-  const acceptSnapshot = useCallback((next: ReaderSnapshot) => {
-    if (epoch.current && next.epoch !== epoch.current) setResetCount((n) => n + 1)
-    epoch.current = next.epoch
-    setSnapshot(next)
-  }, [])
+  const acceptSnapshot = useCallback(
+    (next: ReaderSnapshot) => {
+      if (epoch.current && next.epoch !== epoch.current) {
+        forgetFlags()
+        setResetCount((n) => n + 1)
+      } else if (next.epoch === admitted.current.epoch) {
+        if ((next.cursor ?? 0) < (admitted.current.cursor ?? 0)) return
+        // A warm reader can retain its last coherent view if replay was interrupted.
+        if (next.partial && !admitted.current.partial) return
+      }
+      epoch.current = next.epoch
+      admitted.current = next
+      if (!next.partial) {
+        const remaining = flags.current.filter((entry) => awaitingSnapshot(entry, next.cursor))
+        if (remaining.length !== flags.current.length) replaceFlags(remaining)
+      }
+      setSnapshot(next)
+    },
+    [forgetFlags, replaceFlags],
+  )
   const blockCache = useCallback(() => {
     fencedEpoch.current = epoch.current
     readVersion.current += 1
@@ -137,7 +175,7 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
         if (!isUsableEpoch(checkpoint, epoch.current)) blockCache()
       } else if (access.current === 'offline' && next.epoch !== epoch.current) {
         blockCache()
-      } else {
+      } else if (!next.partial || access.current === 'offline') {
         acceptSnapshot(next)
       }
     })
@@ -154,6 +192,7 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
           if (!active.current || needsSignIn()) return false
           if (
             next.restoreRequired ||
+            next.partial ||
             next.epoch === fencedEpoch.current ||
             !isUsableEpoch(checkpoint, next.epoch)
           ) {
@@ -163,11 +202,12 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
           }
           readVersion.current += 1
           acceptSnapshot(next)
-          changeMode('online')
+          const connected = navigator.onLine
+          changeMode(connected ? 'online' : 'offline')
           lastError.current = null
           setError(null)
           recordSyncSuccess(retry.current)
-          return true
+          return connected
         })
       } catch (error) {
         let reason = error
@@ -209,9 +249,27 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
   useEffect(() => {
     if (authFailure) return
     active.current = true
-    const unsubscribe = onStoreChange((owner) => {
-      void (owner === undefined ? refresh() : observeFence(owner)).catch(report)
-    })
+    const unsubscribe = onStoreChange(
+      (owner) => void (owner === undefined ? refresh() : observeFence(owner)).catch(report),
+      ({ epoch: owner, cursor }) => {
+        if (owner !== epoch.current) return
+        if (cursor === undefined) {
+          // The writer knows this fence committed. Quarantine flags immediately
+          // without changing how the same-tab replay recovers the reader.
+          localFlagFence.current = owner
+          forgetFlags()
+          return
+        }
+        if (!canRequest() || !flags.current.some((entry) => entry.confirmed === 'written')) return
+        replaceFlags(
+          flags.current.map((entry) =>
+            entry.confirmed === 'written' ? { ...entry, confirmed: cursor } : entry,
+          ),
+        )
+        // A no-op PATCH can be confirmed by an empty replay with no DB change.
+        void refresh().catch(report)
+      },
+    )
     const tick = (initial = false) => {
       if (check.current || needsSignIn()) return
       const now = Date.now()
@@ -225,21 +283,37 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
       if (document.visibilityState === 'visible') tick()
     }
     const online = () => {
-      if (retryAfterOnline(retry.current, Date.now())) tick()
+      if (retryAfterOnline(retry.current, Date.now()) || access.current === 'offline') tick(true)
+    }
+    const offline = () => {
+      if (access.current === 'online') changeMode('offline')
     }
     window.addEventListener('focus', wake)
     window.addEventListener('online', online)
+    window.addEventListener('offline', offline)
     document.addEventListener('visibilitychange', wake)
     return () => {
       active.current = false
+      flagGeneration.current += 1
       readVersion.current += 1
       unsubscribe()
       clearInterval(poll)
       window.removeEventListener('focus', wake)
       window.removeEventListener('online', online)
+      window.removeEventListener('offline', offline)
       document.removeEventListener('visibilitychange', wake)
     }
-  }, [authFailure, ensureSynced, observeFence, refresh, report])
+  }, [
+    authFailure,
+    canRequest,
+    changeMode,
+    ensureSynced,
+    forgetFlags,
+    observeFence,
+    refresh,
+    replaceFlags,
+    report,
+  ])
 
   const syncNow = useCallback(async () => {
     if (refreshing.current || needsSignIn()) return false
@@ -280,16 +354,44 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
     [canRequest, owner, report],
   )
   const actions = useMemo(() => {
-    const change = async (id: number, flags: { read?: boolean; starred?: boolean }) => {
+    const change = async (id: number, field: ArticleFlag, value: boolean) => {
+      const generation = flagGeneration.current
+      const ownsIntent = () =>
+        generation === flagGeneration.current &&
+        localFlagFence.current !== owner &&
+        canPage() &&
+        navigator.onLine
+      if (!owner || !ownsIntent()) return
+      const intent = { id, field, value }
+      replaceFlags([...flags.current, { intent }])
+      const reportIfOwned = (e: unknown) => {
+        if (ownsIntent()) report(e)
+      }
       try {
-        await mutate(() => updateArticle(id, flags))
+        await mutateNative(
+          owner,
+          async () => {
+            await updateArticle(id, field === 'unread' ? { read: !value } : { starred: value })
+            if (ownsIntent()) {
+              replaceFlags(
+                flags.current.map((entry) =>
+                  entry.intent === intent ? { intent, confirmed: 'written' } : entry,
+                ),
+              )
+            }
+          },
+          reportIfOwned,
+          ownsIntent,
+        )
       } catch (e) {
+        if (!ownsIntent()) return
+        replaceFlags(flags.current.filter((entry) => entry.intent !== intent))
         report(e)
       }
     }
     return {
-      setRead: (item: NewsItem, unread: boolean) => change(item.id, { read: !unread }),
-      setStar: (item: NewsItem, starred: boolean) => change(item.id, { starred }),
+      setRead: (item: NewsItem, unread: boolean) => change(item.id, 'unread', unread),
+      setStar: (item: NewsItem, starred: boolean) => change(item.id, 'starred', starred),
       openArticle: async (id: number) => {
         if (owner && canRequest()) await loadArticle(owner, id, canRequest)
       },
@@ -308,15 +410,20 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
       syncNow,
       clearError: () => setError(null),
     }
-  }, [canPage, canRequest, mutate, owner, report, syncNow])
+  }, [canPage, canRequest, owner, replaceFlags, report, syncNow])
 
+  const projected = useMemo(
+    () =>
+      mode === 'online' && !authFailure ? projectArticleFlags(snapshot, pendingFlags) : snapshot,
+    [authFailure, mode, pendingFlags, snapshot],
+  )
   return {
     ready: owner !== undefined && (mode === 'online' || mode === 'offline'),
     offline: mode === 'offline',
     epoch: owner,
     resetCount,
-    pool: snapshot.items,
-    feeds: new Map(snapshot.feeds.map((feed) => [feed.id, feed])),
+    pool: projected.items,
+    feeds: new Map(projected.feeds.map((feed) => [feed.id, feed])),
     folders: snapshot.folders,
     ...historyPaging,
     // Sync/write errors and paging errors have separate lifetimes.

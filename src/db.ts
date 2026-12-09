@@ -10,6 +10,7 @@ interface Checkpoint {
   epoch: string
   cursor: number
   restoreRequired?: true
+  partial?: true // article changes ahead of the last authoritative unread counts
 }
 
 interface NativeDB extends DBSchema {
@@ -68,7 +69,10 @@ function getDB() {
 const checkpointKey = 'checkpoint'
 const stores = ['sync', 'items', 'feeds', 'folders', 'history', 'details'] as const
 const matches = (a?: Checkpoint, b?: Checkpoint) =>
-  a?.epoch === b?.epoch && a?.cursor === b?.cursor && a?.restoreRequired === b?.restoreRequired
+  a?.epoch === b?.epoch &&
+  a?.cursor === b?.cursor &&
+  a?.restoreRequired === b?.restoreRequired &&
+  a?.partial === b?.partial
 
 async function writeCache<T>(
   work: (tx: IDBPTransaction<NativeDB, typeof stores, 'readwrite'>) => Promise<T>,
@@ -257,10 +261,16 @@ export async function dbApplyChanges(expected: Checkpoint, page: ChangePage) {
         }
       }
     }
-    if (advanced)
-      await tx.objectStore('sync').put({ ...expected, cursor: page.cursor }, checkpointKey)
+    const partial = page.has_more ? true : undefined
+    const boundaryChanged = partial !== expected.partial
+    if (advanced || boundaryChanged) {
+      const next = { ...expected, cursor: page.cursor }
+      if (partial) next.partial = partial
+      else delete next.partial
+      await tx.objectStore('sync').put(next, checkpointKey)
+    }
 
-    return { changed: advanced || totalsChanged }
+    return { changed: advanced || totalsChanged || boundaryChanged }
   })
 }
 
@@ -352,6 +362,8 @@ export async function dbOwnsAttachment(epoch: string, id: number, attachment: st
 
 export interface ReaderSnapshot {
   epoch: string | undefined
+  cursor?: number
+  partial?: true
   restoreRequired?: true
   items: NewsItem[]
   feeds: NewsFeed[]
@@ -382,6 +394,8 @@ export async function dbGetReaderSnapshot(): Promise<ReaderSnapshot> {
   }
   return {
     epoch: checkpoint?.epoch,
+    cursor: checkpoint?.cursor,
+    partial: checkpoint?.partial,
     restoreRequired: checkpoint?.restoreRequired,
     items,
     feeds,
