@@ -834,6 +834,36 @@ try {
       'found feed credentials in an exported or persisted artifact',
     )
   }
+  const settingsDialog = authTab.getByRole('dialog', { name: 'Settings' })
+  const importedUrl = 'https://news.example.org/imported.xml'
+  const importFixture = {
+    name: 'subscriptions.opml',
+    mimeType: 'application/xml',
+    buffer: Buffer.from(`<opml version="2.0"><body>
+      <outline text="Imported folder"><outline type="rss" text="Imported feed" xmlUrl="${importedUrl}"/></outline>
+      <outline type="rss" text="Do not rename" xmlUrl="${feedUrl}"/>
+    </body></opml>`),
+  }
+  const importFile = async (status) => {
+    await settingsDialog.getByLabel('OPML file').setInputFiles(importFixture)
+    await settingsDialog.getByRole('button', { name: 'Import OPML' }).click()
+    await settingsDialog.getByRole('status').filter({ hasText: status }).waitFor()
+  }
+  await importFile('Added 1 feed and 1 folder. Skipped 1 duplicate feed')
+  await importFile('Added 0 feeds and 0 folders. Skipped 2 duplicate feeds')
+  assert(authorized.includes('/api/v1/import/opml'))
+  await authTab.keyboard.press('Escape')
+  await settingsDialog.waitFor({ state: 'hidden' })
+  await authTab.reload()
+  await authTab.getByRole('button', { name: 'Imported folder' }).waitFor()
+  const importedFeed = await authTab.evaluate(async (url) => {
+    const feeds = await (await fetch('/api/v1/feeds')).json()
+    return feeds.find((feed) => feed.url === url)
+  }, importedUrl)
+  assert.equal(importedFeed.title, 'Imported feed')
+  assert(importedFeed.folder_id > 0)
+  await authTab.locator('nav').getByText(feedUrl, { exact: true }).waitFor()
+
   assert.deepEqual(blocked, [])
   assert.deepEqual(errors, [])
   console.log(
@@ -853,6 +883,7 @@ try {
           'missing detail return',
           'local app Basic Auth separate from write-only feed credentials',
           'feed credential keyboard entry and reset; no credential artifacts in browser storage or OPML',
+          'authenticated OPML file import, duplicate skip, and persisted folder/subscription',
           'dismissed queued form never POSTs; an in-flight POST cannot close a newer form',
         ],
         calls,

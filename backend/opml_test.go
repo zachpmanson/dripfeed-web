@@ -68,7 +68,7 @@ func TestOPMLImportMergeAndReplay(t *testing.T) {
 		t.Fatal("import invoked a fetcher")
 		return fetched{}, nil
 	}
-	api := apiWithMedia(db, testOrigin, nil, unexpected, unexpected, unexpected)
+	api := apiWithMedia(db, testOrigin, nil, unexpected, unexpected, unexpected, unexpected)
 	// Includes the exact title/folder escaping used by the web exporter,
 	// plus nested, repeated, and empty folders common in other exports.
 	const document = `<?xml version="1.0" encoding="UTF-8"?>

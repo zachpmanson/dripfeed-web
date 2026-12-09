@@ -59,7 +59,8 @@ const pressImport = () => {
   input().form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
 }
 const file = () => new File(['<opml><body/></opml>'], 'fixture.opml')
-const pick = (chosen: File) => Object.defineProperty(input(), 'files', { value: [chosen] })
+const pick = (chosen: File) =>
+  Object.defineProperty(input(), 'files', { value: [chosen], configurable: true })
 
 it('does not submit on file picking/cancel and announces counts after the mirror mutation', async () => {
   const upload = vi.spyOn(api, 'importOpml').mockResolvedValue(result)
@@ -102,7 +103,9 @@ it('displays a bounded-file error locally and a rejected-import error accessibly
   pick(file())
   await act(async () => pressImport())
   expect(upload).toHaveBeenCalledOnce()
-  expect(document.querySelector('[role="alert"]')?.textContent).toBe('Import failed. Malformed OPML.')
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+    'Import failed. Malformed OPML.',
+  )
 })
 
 it.each(['close', 'read-only'])('cancels a queued upload on %s', async (mode) => {
