@@ -14,6 +14,7 @@ import type { ArticleCssMode } from '../../theme'
 interface Props {
   item: NewsItem | null
   focusTitle?: boolean
+  readOnly?: boolean
   articleId?: number | null
   loadArticle?: (id: number) => Promise<void>
   loadFulltext?: LoadFulltext
@@ -34,6 +35,7 @@ interface Props {
 export function ItemView({
   item,
   focusTitle,
+  readOnly = false,
   feedTitle,
   actions,
   articleCssMode,
@@ -70,7 +72,7 @@ export function ItemView({
     }
   }, [articleId, hasContent, loadArticle, retry])
 
-  const fulltextId = hasContent && item?.url ? item.id : null
+  const fulltextId = !readOnly && hasContent && item?.url ? item.id : null
   const fulltext = useFulltext(fulltextId, autoExtract, loadFulltext)
   const imageView = useArticleImages(
     hasContent ? item.id : null,
@@ -172,7 +174,12 @@ export function ItemView({
     themeRevision,
   ])
 
-  const detailStatus = detailError ? (
+  const detailStatus = readOnly ? (
+    <p className="p-4 text-app-muted">
+      This article is not cached. Reconnect to load it.{' '}
+      {onUnavailableReturn && <button onClick={onUnavailableReturn}>Return to stories</button>}
+    </p>
+  ) : detailError ? (
     <div role="alert" className="p-4 text-app-danger">
       {detailError.message}{' '}
       {detailError.unavailable ? (
@@ -198,7 +205,7 @@ export function ItemView({
 
   return (
     <article className="flex min-h-0 flex-col overflow-y-auto p-4 md:px-6">
-      <ReaderHeader item={item} focusTitle={focusTitle} actions={actions} />
+      <ReaderHeader item={item} focusTitle={focusTitle} actions={actions} readOnly={readOnly} />
       <div className="mb-4 flex items-baseline gap-2 text-xs text-app-muted">
         <button
           className="min-w-0 overflow-hidden text-ellipsis whitespace-nowrap border-0 bg-transparent p-0 text-xs text-app-accent hover:underline"
@@ -267,7 +274,7 @@ export function ItemView({
           )}
         </div>
       )}
-      {loadArticle && !hasContent && articleId != null ? (
+      {(readOnly || loadArticle) && !hasContent && articleId != null ? (
         detailStatus
       ) : (
         <iframe

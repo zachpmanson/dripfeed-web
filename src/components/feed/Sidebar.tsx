@@ -19,7 +19,7 @@ interface Props {
   items: NewsItem[]
   view: View
   onSelect: (v: View) => void
-  mutate: RunMutation
+  mutate?: RunMutation
   showFavicons: boolean
   rarityStats: Map<number, RarityInfo>
   /** A feed to reveal in the sidebar: expand its folder (if any) and scroll
@@ -108,7 +108,7 @@ export function Sidebar({
   }
   const allCollapsed = sortedFolders.length > 0 && sortedFolders.every((f) => collapsed.has(f.id))
 
-  const menu: FeedMenuOptions = {
+  const menu: FeedMenuOptions | undefined = mutate && {
     folders,
     mutate,
     onSettings: (feedId) => setSettingsRequest({ feedId }),
@@ -208,7 +208,7 @@ export function Sidebar({
           </div>
         )}
       </div>
-      {settingsRequest && settingsFeed && (
+      {mutate && settingsRequest && settingsFeed && (
         <FeedSettingsModal
           key={settingsFeed.id}
           feed={settingsFeed}
@@ -218,7 +218,7 @@ export function Sidebar({
           }
         />
       )}
-      {addRequest !== null && (
+      {mutate && addRequest !== null && (
         <AddModal
           key={addRequest.id}
           folders={folders}

@@ -1,3 +1,5 @@
+import { ApiTransportError } from './api/client'
+
 /** Floor between background sync attempts, including wake events. */
 export const WAKE_THROTTLE_MS = 30_000
 const MAX_BACKOFF_MS = 15 * 60_000
@@ -16,13 +18,8 @@ export function createSyncRetryState(now: number): SyncRetryState {
   }
 }
 
-/** Network fetch failures are TypeErrors; server/API errors must honor backoff. */
-export function isNetworkError(error: unknown): error is TypeError {
-  return error instanceof TypeError
-}
-
 export function recordSyncFailure(state: SyncRetryState, error: unknown, now: number): void {
-  state.retryOnOnline = isNetworkError(error)
+  state.retryOnOnline = error instanceof ApiTransportError
   state.failureBackoff = Math.min(state.failureBackoff * 2, MAX_BACKOFF_MS)
   state.nextSyncAt = now + state.failureBackoff
 }

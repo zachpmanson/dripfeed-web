@@ -28,7 +28,7 @@ export default memo(function NewspaperStory({
   showFavicons?: boolean
   singleClickRead: boolean
   onSelect: (id: number) => void
-  onRead: (item: NewsItem) => void
+  onRead?: (item: NewsItem) => void
   onStar?: (item: NewsItem) => void
 }) {
   const feed = showFavicons ? feedById?.(item.feedId) : undefined
@@ -64,6 +64,7 @@ export default memo(function NewspaperStory({
               variant="bare"
               size="compact"
               title={`${item.starred ? 'Unstar' : 'Star'}: ${title}`}
+              disabled={!onStar}
               pressed={item.starred}
               onClick={() => onStar?.(item)}
             >
@@ -77,7 +78,8 @@ export default memo(function NewspaperStory({
               variant="bare"
               size="compact"
               title={`Mark ${item.unread ? 'read' : 'unread'}: ${title}`}
-              onClick={() => onRead(item)}
+              disabled={!onRead}
+              onClick={() => onRead?.(item)}
             >
               {item.unread ? (
                 <IconCircleFilled aria-hidden="true" />
@@ -95,7 +97,7 @@ export default memo(function NewspaperStory({
             data-story-id={item.id}
             onClick={() => {
               onSelect(item.id)
-              if (singleClickRead && item.unread) onRead(item)
+              if (singleClickRead && item.unread) onRead?.(item)
             }}
           >
             {title}

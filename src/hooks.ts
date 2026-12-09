@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { apiErrorMessage, needsSignIn, subscribeAuth } from './api/client'
+import { apiErrorMessage, authStatus, needsSignIn, subscribeAuth } from './api/client'
 import { historyScope, updateArticle } from './api/native'
 import { dbCheckpoint, dbGetReaderSnapshot, type ReaderSnapshot } from './db'
 import {
@@ -10,6 +10,7 @@ import {
   mutateNative,
   onStoreChange,
   syncNative,
+  WarmCacheError,
   type RunMutation,
 } from './store'
 import {
@@ -23,6 +24,10 @@ import type { NewsItem } from './api/types'
 import type { ShowMode, View } from './views'
 
 const POLL_MS = 3 * 60_000
+const cacheCheckRequired = 'The native cache needs to be checked again.'
+type Checkpoint = Awaited<ReturnType<typeof dbCheckpoint>>
+const isUsableEpoch = (checkpoint: Checkpoint, owner: string | undefined) =>
+  checkpoint !== undefined && checkpoint.epoch === owner && !checkpoint.restoreRequired
 const empty: ReaderSnapshot = {
   epoch: undefined,
   items: [],
@@ -44,10 +49,15 @@ export function useStore(view: View, showMode: ShowMode) {
   const [loadingMore, setLoadingMore] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const authFailed = useSyncExternalStore(subscribeAuth, needsSignIn)
+  const authFailure = useSyncExternalStore(subscribeAuth, authStatus)
+  const [mode, setMode] = useState<'checking' | 'online' | 'offline' | 'blocked'>('checking')
+  const access = useRef(mode)
+  const check = useRef<Promise<boolean> | null>(null)
+  const retry = useRef(createSyncRetryState(0))
   const active = useRef(false)
-  const validated = useRef(false)
   const epoch = useRef<string | undefined>(undefined)
+  const fencedEpoch = useRef<string | undefined>(undefined)
+  const snapshotHints = useRef(new Set<Set<string>>())
   const readVersion = useRef(0)
   const lastError = useRef<string | null>(null)
   const paging = useRef(false)
@@ -61,52 +71,154 @@ export function useStore(view: View, showMode: ShowMode) {
       setError(message)
     }
   }, [])
-  const refresh = useCallback(async () => {
-    if (!active.current || !validated.current || needsSignIn()) return
-    const seq = ++readVersion.current
-    const next = await dbGetReaderSnapshot()
-    if (!active.current || needsSignIn() || seq !== readVersion.current) return
+  const changeMode = useCallback((next: typeof mode) => {
+    access.current = next
+    setMode(next)
+  }, [])
+  const canRequest = useCallback(
+    () => active.current && access.current === 'online' && !needsSignIn(),
+    [],
+  )
+  const acceptSnapshot = useCallback((next: ReaderSnapshot) => {
     if (epoch.current && next.epoch !== epoch.current) setResetCount((n) => n + 1)
     epoch.current = next.epoch
     setSnapshot(next)
   }, [])
-  const ensureSynced = useCallback(async () => {
-    // Capture even the persisted checkpoint's epoch, so a 409 during startup
-    // invalidates any old route before replacement items can be opened.
-    if (!validated.current) epoch.current = (await dbCheckpoint())?.epoch
-    await syncNative()
-    if (!active.current) return
-    validated.current = true
-    await refresh()
-    lastError.current = null
-    setError(null)
-  }, [refresh])
+  const blockCache = useCallback(() => {
+    fencedEpoch.current = epoch.current
+    readVersion.current += 1
+    if (access.current !== 'blocked') {
+      changeMode('blocked')
+      report(new Error(cacheCheckRequired))
+    }
+  }, [changeMode, report])
+  const observeFence = useCallback(
+    async (owner: string) => {
+      // A pending read can return this epoch even if we don't own it yet.
+      for (const hints of snapshotHints.current) hints.add(owner)
+      const stillOwned = () =>
+        active.current && !needsSignIn() && epoch.current === owner && fencedEpoch.current !== owner
+      if (!stillOwned()) return
+      const checkpoint = await dbCheckpoint()
+      // A hint alone cannot invalidate even an already-owned epoch.
+      if (stillOwned() && !isUsableEpoch(checkpoint, owner)) blockCache()
+    },
+    [blockCache],
+  )
+  const withCheckedSnapshot = useCallback(
+    async <T>(finish: (next: ReaderSnapshot, checkpoint: Checkpoint) => T) => {
+      const hints = new Set<string>()
+      snapshotHints.current.add(hints)
+      try {
+        const next = await dbGetReaderSnapshot()
+        const owner = next.epoch
+        let checkpoint: Checkpoint
+        do {
+          if (owner) hints.delete(owner)
+          checkpoint = await dbCheckpoint()
+          // If a relevant hint arrived during validation, a matching result
+          // could predate that fence. A mismatch already rules out admission.
+        } while (owner && hints.has(owner) && isUsableEpoch(checkpoint, owner))
+        // The final hint check and publication must not yield between them.
+        return finish(next, checkpoint)
+      } finally {
+        snapshotHints.current.delete(hints)
+      }
+    },
+    [],
+  )
+  const refresh = useCallback(async () => {
+    if (!active.current || needsSignIn()) return
+    if (access.current !== 'online' && access.current !== 'offline') return
+    const seq = ++readVersion.current
+    await withCheckedSnapshot((next, checkpoint) => {
+      if (!active.current || needsSignIn() || seq !== readVersion.current) return
+      if (access.current !== 'online' && access.current !== 'offline') return
+      if (next.restoreRequired || !isUsableEpoch(checkpoint, next.epoch)) {
+        if (!isUsableEpoch(checkpoint, epoch.current)) blockCache()
+      } else if (access.current === 'offline' && next.epoch !== epoch.current) {
+        blockCache()
+      } else {
+        acceptSnapshot(next)
+      }
+    })
+  }, [acceptSnapshot, blockCache, withCheckedSnapshot])
+  const ensureSynced = useCallback(() => {
+    if (check.current) return check.current
+    check.current = (async () => {
+      try {
+        // Capture even the persisted epoch, so a 409 during startup invalidates
+        // the old route before replacement items can be opened.
+        epoch.current ??= (await dbCheckpoint())?.epoch
+        await syncNative()
+        return await withCheckedSnapshot((next, checkpoint) => {
+          if (!active.current || needsSignIn()) return false
+          if (
+            next.restoreRequired ||
+            next.epoch === fencedEpoch.current ||
+            !isUsableEpoch(checkpoint, next.epoch)
+          ) {
+            if (access.current === 'online' && isUsableEpoch(checkpoint, epoch.current))
+              return false
+            throw new Error(cacheCheckRequired)
+          }
+          readVersion.current += 1
+          acceptSnapshot(next)
+          changeMode('online')
+          lastError.current = null
+          setError(null)
+          recordSyncSuccess(retry.current)
+          return true
+        })
+      } catch (error) {
+        let reason = error
+        if (!active.current || needsSignIn()) return false
+        recordSyncFailure(retry.current, error, Date.now())
+        if (error instanceof WarmCacheError) {
+          try {
+            const admitted = await withCheckedSnapshot((next, checkpoint) => {
+              if (!active.current || needsSignIn() || access.current === 'blocked') return false
+              if (
+                next.restoreRequired ||
+                next.epoch !== error.epoch ||
+                !isUsableEpoch(checkpoint, next.epoch)
+              )
+                return false
+              readVersion.current += 1
+              acceptSnapshot(next)
+              changeMode('offline')
+              lastError.current = null
+              setError(null)
+              return true
+            })
+            if (admitted || !active.current || needsSignIn()) return false
+          } catch (cacheError) {
+            reason = cacheError
+          }
+        }
+        readVersion.current += 1
+        changeMode('blocked')
+        report(reason)
+        return false
+      }
+    })().finally(() => {
+      check.current = null
+    })
+    return check.current
+  }, [acceptSnapshot, changeMode, report, withCheckedSnapshot])
 
   useEffect(() => {
-    if (authFailed) return
+    if (authFailure) return
     active.current = true
-    const retry = createSyncRetryState(Date.now())
-    let running = false
-    let cancelled = false
-    const unsubscribe = onStoreChange(() => void refresh().catch(report))
+    const unsubscribe = onStoreChange((owner) => {
+      void (owner === undefined ? refresh() : observeFence(owner)).catch(report)
+    })
     const tick = (initial = false) => {
-      if (running || cancelled || needsSignIn()) return
+      if (check.current || needsSignIn()) return
       const now = Date.now()
-      if (!initial && now < retry.nextSyncAt) return
-      retry.nextSyncAt = now + WAKE_THROTTLE_MS
-      running = true
+      if (!initial && now < retry.current.nextSyncAt) return
+      retry.current.nextSyncAt = now + WAKE_THROTTLE_MS
       void ensureSynced()
-        .then(
-          () => recordSyncSuccess(retry),
-          (e) => {
-            if (cancelled) return
-            recordSyncFailure(retry, e, Date.now())
-            report(e)
-          },
-        )
-        .finally(() => {
-          running = false
-        })
     }
     tick(true)
     const poll = setInterval(tick, POLL_MS)
@@ -114,7 +226,7 @@ export function useStore(view: View, showMode: ShowMode) {
       if (document.visibilityState === 'visible') tick()
     }
     const online = () => {
-      if (retryAfterOnline(retry, Date.now())) tick()
+      if (retryAfterOnline(retry.current, Date.now())) tick()
     }
     window.addEventListener('focus', wake)
     window.addEventListener('online', online)
@@ -122,39 +234,34 @@ export function useStore(view: View, showMode: ShowMode) {
     return () => {
       active.current = false
       readVersion.current += 1
-      cancelled = true
       unsubscribe()
       clearInterval(poll)
       window.removeEventListener('focus', wake)
       window.removeEventListener('online', online)
       document.removeEventListener('visibilitychange', wake)
     }
-  }, [authFailed, ensureSynced, refresh, report])
+  }, [authFailure, ensureSynced, observeFence, refresh, report])
 
   const syncNow = useCallback(async () => {
     if (refreshing.current || needsSignIn()) return false
     refreshing.current = true
     setSyncing(true)
     try {
-      await ensureSynced()
-      return true
-    } catch (e) {
-      report(e)
-      return false
+      return await ensureSynced()
     } finally {
       refreshing.current = false
       setSyncing(false)
     }
-  }, [ensureSynced, report])
+  }, [ensureSynced])
 
   const scope = historyScope(view, showMode)
   const owner = snapshot.epoch
   const loadMore = async () => {
-    if (paging.current || !owner || needsSignIn()) return
+    if (paging.current || !owner || !canRequest()) return
     paging.current = true
     setLoadingMore(true)
     try {
-      await loadHistory(owner, scope)
+      await loadHistory(owner, scope, canRequest)
     } catch (e) {
       report(e)
     } finally {
@@ -165,10 +272,10 @@ export function useStore(view: View, showMode: ShowMode) {
 
   const mutate: RunMutation = useCallback(
     async (write) => {
-      if (!owner) throw new Error('Dripfeed is not connected.')
-      await mutateNative(owner, write, report)
+      if (!owner || !canRequest()) throw new Error('Dripfeed is not connected.')
+      await mutateNative(owner, write, report, canRequest)
     },
-    [owner, report],
+    [canRequest, owner, report],
   )
   const actions = useMemo(() => {
     const change = async (id: number, flags: { read?: boolean; starred?: boolean }) => {
@@ -182,30 +289,36 @@ export function useStore(view: View, showMode: ShowMode) {
       setRead: (item: NewsItem, unread: boolean) => change(item.id, { read: !unread }),
       setStar: (item: NewsItem, starred: boolean) => change(item.id, { starred }),
       openArticle: async (id: number) => {
-        if (owner) await loadArticle(owner, id)
+        if (owner && canRequest()) await loadArticle(owner, id, canRequest)
       },
       openFulltext: (id: number, automatic: boolean) =>
-        owner ? loadFulltext(owner, id, automatic) : Promise.resolve(null),
+        owner && canRequest()
+          ? loadFulltext(owner, id, automatic, canRequest)
+          : Promise.resolve(null),
       openImages: (id: number, extracted: boolean, signal: AbortSignal) =>
-        owner ? loadArticleImages(owner, id, extracted, signal) : Promise.resolve(null),
+        owner && canRequest()
+          ? loadArticleImages(owner, id, extracted, signal, canRequest)
+          : Promise.resolve(null),
       syncNow,
       clearError: () => setError(null),
     }
-  }, [mutate, owner, report, syncNow])
+  }, [canRequest, mutate, owner, report, syncNow])
 
   return {
-    ready: owner !== undefined,
+    ready: owner !== undefined && (mode === 'online' || mode === 'offline'),
+    offline: mode === 'offline',
     epoch: owner,
     resetCount,
     pool: snapshot.items,
     feeds: new Map(snapshot.feeds.map((feed) => [feed.id, feed])),
     folders: snapshot.folders,
     moreServer:
+      mode === 'online' &&
       snapshot.history.get(scope.key) !== null &&
       (view.kind !== 'feed' || snapshot.feeds.some((feed) => feed.id === view.id)) &&
       (view.kind !== 'folder' || snapshot.feeds.some((feed) => feed.folderId === view.id)),
     error,
-    authFailed,
+    authFailure,
     syncing,
     loadingMore,
     loadMore,

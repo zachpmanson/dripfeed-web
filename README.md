@@ -75,8 +75,15 @@ unread totals. Older bundles do not replay bulk reads and are not supported.
 - Read/unread and star/unstar are explicit server writes. The mirror is updated
   from the change log after confirmation. **Mark all as read** in a feed's menu
   marks its entire stored history read without fetching older entries or changing
-  stars. Manual Refresh and background sync check for remote updates. Refresh does not force a feed poll. A new tab needs
-  a successful API check before showing cached data.
+  stars. Manual Refresh and background sync check for remote updates, but do not
+  force a feed poll.
+- If the app shell loads but the initial API request cannot reach the server, a
+  previously populated browser profile can read cached metadata and bodies in
+  **Offline · Read-only** mode. Uncached bodies and history need a connection.
+  Refresh or reconnect to resume writes after a successful sync. Explicit denial,
+  cache restore and incompatible API responses do not unlock the cache. Use a
+  trusted browser profile: its IndexedDB already holds this data. This does not
+  bypass Caddy for API requests or make the shell load offline.
 - Add/rename/move/delete subscriptions, and create/rename/delete empty folders.
   Feed polling is asynchronous. A failed poll is shown in the feed row tooltip.
   Password-protected HTTPS feeds can supply a write-only Basic Auth pair in Add

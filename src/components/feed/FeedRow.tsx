@@ -15,7 +15,7 @@ export default function FeedRow({
   feed: NewsFeed
   active: boolean
   onSelect: () => void
-  menu: FeedMenuOptions
+  menu?: FeedMenuOptions
   showFavicons: boolean
   rarityInfo?: RarityInfo
 }) {
@@ -23,25 +23,30 @@ export default function FeedRow({
   const tooltip = rarityInfo
     ? `Average gap: ${rarityInfo.gap.toFixed(2)}h; multiplier: ${rarityInfo.mult.toPrecision(4)}`
     : 'Average gap: unavailable (fewer than 2 dated items); multiplier: 1 (neutral fallback)'
-  return (
-    <FeedContextMenu feed={feed} menu={menu}>
-      <button
-        data-feed-id={feed.id}
-        title={feed.pollError ? `Feed refresh failed: ${feed.pollError}` : tooltip}
-        className={`feed-row ${sidebarItemClassName(active)}`}
-        aria-current={active ? 'page' : undefined}
-        onClick={onSelect}
-      >
-        <span className="feed-left flex min-w-0 items-center gap-2">
-          {showFavicons && <FeedIcon feed={feed} size={14} />}
-          <span className="feed-name truncate">{feed.title}</span>
+  const row = (
+    <button
+      data-feed-id={feed.id}
+      title={feed.pollError ? `Feed refresh failed: ${feed.pollError}` : tooltip}
+      className={`feed-row ${sidebarItemClassName(active)}`}
+      aria-current={active ? 'page' : undefined}
+      onClick={onSelect}
+    >
+      <span className="feed-left flex min-w-0 items-center gap-2">
+        {showFavicons && <FeedIcon feed={feed} size={14} />}
+        <span className="feed-name truncate">{feed.title}</span>
+      </span>
+      {n > 0 && (
+        <span className="count" title="Unread articles">
+          {n}
         </span>
-        {n > 0 && (
-          <span className="count" title="Unread articles">
-            {n}
-          </span>
-        )}
-      </button>
+      )}
+    </button>
+  )
+  return menu ? (
+    <FeedContextMenu feed={feed} menu={menu}>
+      {row}
     </FeedContextMenu>
+  ) : (
+    row
   )
 }

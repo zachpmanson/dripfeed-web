@@ -367,3 +367,19 @@ labels, favicon failure fallback and CSS animation/reduced-motion wiring. The
 existing feed-controls browser runner has its caret assertion updated for SVG,
 but no browser run is implied by component tests or the production/Nix build.
 Dependency changes require the matching `fetchPnpmDeps` hash in `nix/package.nix`.
+
+# Native warm-cache offline regression
+
+```sh
+PLAYWRIGHT_MODULE=/path/to/node_modules/playwright \
+CHROMIUM_PATH=/path/to/chromium \
+GOMAXPROCS=2 GOFLAGS=-p=2 RAYON_NUM_THREADS=2 \
+nix develop --command node tests/native-offline.browser.mjs
+```
+
+The same-origin shell, Go API and SQLite fixture run on loopback. Chromium
+aborts API requests (not shell requests), or substitutes auth/restore/invalid
+responses. The scenario checks the pending startup gate, warm cached reads and
+suppression of API actions, manual and online-event rechecks, and restore
+fencing across tabs and reload. A fresh profile stays gated with the API
+unreachable. It does not exercise Caddy or offline delivery of the app shell.

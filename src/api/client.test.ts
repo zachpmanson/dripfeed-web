@@ -4,7 +4,7 @@ beforeEach(() => vi.resetModules())
 afterEach(() => vi.unstubAllGlobals())
 
 it('uses the fixed same-origin API and never builds an Authorization header', async () => {
-  const fake = vi.fn<typeof fetch>().mockResolvedValue(new Response('{}'))
+  const fake = vi.fn<typeof fetch>().mockResolvedValue(Response.json({}))
   vi.stubGlobal('fetch', fake)
   const { request } = await import('./client')
   await request('/articles/32', 'PATCH', { starred: true })
@@ -12,7 +12,7 @@ it('uses the fixed same-origin API and never builds an Authorization header', as
   expect(url).toBe('/api/v1/articles/32')
   expect(init).toMatchObject({
     credentials: 'same-origin',
-    redirect: 'error',
+    redirect: 'manual',
     cache: 'no-store',
     method: 'PATCH',
     body: '{"starred":true}',
@@ -22,7 +22,7 @@ it('uses the fixed same-origin API and never builds an Authorization header', as
 })
 
 it('serializes feed credentials only in the create body without changing browser auth', async () => {
-  const fake = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{}'))
+  const fake = vi.fn<typeof fetch>().mockImplementation(async () => Response.json({}))
   vi.stubGlobal('fetch', fake)
   const { createFeed } = await import('./native')
   const url = 'https://feed.example.org/rss'
@@ -65,4 +65,27 @@ it('treats Caddy 401 differently from API conflict and stops API retries until r
   expect(listener).toHaveBeenCalledOnce()
   expect(fake).toHaveBeenCalledTimes(2)
   unsubscribe()
+})
+
+it('only types fetch transport rejection, not malformed or interrupted response bodies', async () => {
+  const bodyFailure = new TypeError('Response body interrupted')
+  const interrupted = new Response(
+    new ReadableStream({ start: (stream) => stream.error(bodyFailure) }),
+    {
+      headers: { 'Content-Type': 'application/json' },
+    },
+  )
+  const fetchFailure = new TypeError('Failed to fetch')
+  const fake = vi
+    .fn<typeof fetch>()
+    .mockRejectedValueOnce(fetchFailure)
+    .mockResolvedValueOnce(
+      new Response('not JSON', { headers: { 'Content-Type': 'application/json' } }),
+    )
+    .mockResolvedValueOnce(interrupted)
+  vi.stubGlobal('fetch', fake)
+  const { ApiTransportError, request } = await import('./client')
+  await expect(request('/changes')).rejects.toBeInstanceOf(ApiTransportError)
+  await expect(request('/changes')).rejects.toBeInstanceOf(SyntaxError)
+  await expect(request('/changes')).rejects.toBe(bodyFailure)
 })

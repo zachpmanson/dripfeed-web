@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ApiError } from './api/client'
+import { ApiError, ApiTransportError } from './api/client'
 import {
   createSyncRetryState,
   recordSyncFailure,
@@ -10,7 +10,7 @@ import {
 describe('background sync retry lifecycle', () => {
   it('bypasses network backoff when connectivity returns', () => {
     const state = createSyncRetryState(1_000)
-    recordSyncFailure(state, new TypeError('Failed to fetch'), 2_000)
+    recordSyncFailure(state, new ApiTransportError(new TypeError('Failed to fetch')), 2_000)
 
     expect(state.nextSyncAt).toBe(62_000)
     expect(retryAfterOnline(state, 3_000)).toBe(true)
@@ -18,7 +18,7 @@ describe('background sync retry lifecycle', () => {
     expect(retryAfterOnline(state, 4_000)).toBe(false)
     expect(state.failureBackoff).toBe(30_000)
 
-    recordSyncFailure(state, new TypeError('Failed to fetch'), 5_000)
+    recordSyncFailure(state, new ApiTransportError(new TypeError('Failed to fetch')), 5_000)
     expect(retryAfterOnline(state, 6_000)).toBe(true)
   })
 
@@ -28,7 +28,7 @@ describe('background sync retry lifecycle', () => {
     expect(state.nextSyncAt).toBe(62_000)
     expect(retryAfterOnline(state, 3_000)).toBe(false)
 
-    recordSyncFailure(state, new Error('unexpected'), 4_000)
+    recordSyncFailure(state, new TypeError('unexpected outside fetch'), 4_000)
     expect(state.nextSyncAt).toBe(124_000)
     expect(retryAfterOnline(state, 5_000)).toBe(false)
   })
@@ -36,7 +36,7 @@ describe('background sync retry lifecycle', () => {
   it('caps repeated failures at fifteen minutes', () => {
     const state = createSyncRetryState(0)
     for (let i = 0; i < 10; i++) {
-      recordSyncFailure(state, new TypeError('Failed to fetch'), 1_000)
+      recordSyncFailure(state, new ApiTransportError(new TypeError('Failed to fetch')), 1_000)
     }
     expect(state.failureBackoff).toBe(15 * 60_000)
     expect(state.nextSyncAt).toBe(901_000)
@@ -46,12 +46,12 @@ describe('background sync retry lifecycle', () => {
 
   it('does not retain a stale network retry after success or a server failure', () => {
     const state = createSyncRetryState(0)
-    recordSyncFailure(state, new TypeError('Failed to fetch'), 1_000)
+    recordSyncFailure(state, new ApiTransportError(new TypeError('Failed to fetch')), 1_000)
     recordSyncSuccess(state)
     expect(state.failureBackoff).toBe(30_000)
     expect(retryAfterOnline(state, 2_000)).toBe(false)
 
-    recordSyncFailure(state, new TypeError('Failed to fetch'), 3_000)
+    recordSyncFailure(state, new ApiTransportError(new TypeError('Failed to fetch')), 3_000)
     recordSyncFailure(state, new ApiError('unavailable', 503), 4_000)
     expect(retryAfterOnline(state, 5_000)).toBe(false)
     expect(state.nextSyncAt).toBe(124_000)

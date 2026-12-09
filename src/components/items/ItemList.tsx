@@ -38,7 +38,7 @@ export interface ItemListProps {
   showFavicons?: boolean
   singleClickRead?: boolean
   onSelect: (id: number) => void
-  onRead: (item: NewsItem) => void // optimistic removal hook once read
+  onRead?: (item: NewsItem) => void // optimistic removal hook once read
   rarityMode?: boolean
   rarityStats?: Map<number, RarityInfo>
   emptyText?: string

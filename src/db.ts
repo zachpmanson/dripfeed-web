@@ -9,6 +9,7 @@ export const DETAIL_CACHE_LIMIT = 24
 interface Checkpoint {
   epoch: string
   cursor: number
+  restoreRequired?: true
 }
 
 interface NativeDB extends DBSchema {
@@ -66,7 +67,8 @@ function getDB() {
 
 const checkpointKey = 'checkpoint'
 const stores = ['sync', 'items', 'feeds', 'folders', 'history', 'details'] as const
-const matches = (a?: Checkpoint, b?: Checkpoint) => a?.epoch === b?.epoch && a?.cursor === b?.cursor
+const matches = (a?: Checkpoint, b?: Checkpoint) =>
+  a?.epoch === b?.epoch && a?.cursor === b?.cursor && a?.restoreRequired === b?.restoreRequired
 
 async function writeCache<T>(
   work: (tx: IDBPTransaction<NativeDB, typeof stores, 'readwrite'>) => Promise<T>,
@@ -115,6 +117,18 @@ export async function dbCheckpoint() {
   return (await getDB()).get('sync', checkpointKey)
 }
 
+// A failed replacement must not make a known-invalid epoch eligible on reload
+// (or in another tab). Keep the old mirror intact until bootstrap commits.
+export async function dbRequireRestore(expected: Checkpoint) {
+  return writeCache(async (tx) => {
+    const sync = tx.objectStore('sync')
+    const current = await sync.get(checkpointKey)
+    if (!current || current.epoch !== expected.epoch || current.restoreRequired) return false
+    await sync.put({ ...current, restoreRequired: true }, checkpointKey)
+    return true
+  })
+}
+
 function requireUnreadCounts(counts: Bootstrap['unread_counts'] | null) {
   // Older preview APIs omit totals altogether; do not overwrite the cache with zeros.
   if (!counts || typeof counts !== 'object' || Array.isArray(counts)) {
@@ -126,7 +140,10 @@ function requireUnreadCounts(counts: Bootstrap['unread_counts'] | null) {
 export async function dbCanLoadFulltext(epoch: string, id: number, automatic: boolean) {
   const tx = (await getDB()).transaction(['sync', 'items', 'feeds'])
   const checkpoint = await tx.objectStore('sync').get(checkpointKey)
-  const item = checkpoint?.epoch === epoch ? await tx.objectStore('items').get(id) : undefined
+  const item =
+    !checkpoint?.restoreRequired && checkpoint?.epoch === epoch
+      ? await tx.objectStore('items').get(id)
+      : undefined
   const feed = item && (await tx.objectStore('feeds').get(item.feedId))
   await tx.done
   return Boolean(feed && (!automatic || feed.fullTextEnabled === true))
@@ -320,6 +337,7 @@ export async function dbDetailState(id: number) {
 
 export interface ReaderSnapshot {
   epoch: string | undefined
+  restoreRequired?: true
   items: NewsItem[]
   feeds: NewsFeed[]
   folders: NewsFolder[]
@@ -349,6 +367,7 @@ export async function dbGetReaderSnapshot(): Promise<ReaderSnapshot> {
   }
   return {
     epoch: checkpoint?.epoch,
+    restoreRequired: checkpoint?.restoreRequired,
     items,
     feeds,
     folders,

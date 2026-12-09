@@ -414,6 +414,21 @@ it('409 replaces only the native mirror and fences queued mutations from reused 
   server.done()
 })
 
+it('commits a restore fence only once and never fences a replacement epoch with a late 409', async () => {
+  const { dbBootstrap, dbCheckpoint, dbRequireRestore } = await import('./db')
+  await dbBootstrap(undefined, bootstrap)
+  const old = (await dbCheckpoint())!
+  expect(await dbRequireRestore(old)).toBe(true)
+  const fenced = (await dbCheckpoint())!
+  expect(fenced).toEqual({ ...old, restoreRequired: true })
+  expect(await dbRequireRestore(old)).toBe(false)
+  expect(await dbBootstrap(fenced, bootstrap)).toBe(true)
+  const replacement = (await dbCheckpoint())!
+  expect(replacement.epoch).not.toBe(old.epoch)
+  expect(await dbRequireRestore(old)).toBe(false)
+  expect(await dbCheckpoint()).toEqual(replacement)
+})
+
 it.each(['replay', 'replay twice', 'paged', 'rebuilt'] as const)(
   'reconciles an in-flight history page after another tab %s',
   async (race) => {
@@ -662,3 +677,36 @@ it.each(['epoch', 'feed deleted', 'disabled'] as const)(
     server.done()
   },
 )
+
+it('only offers a warm-cache epoch when the first changes request cannot reach the API', async () => {
+  const aborted = (after: number) => ({
+    ...replayStep(after),
+    beforeResponse: async () => {
+      throw new TypeError('Failed to fetch')
+    },
+  })
+  const server = stubServer(
+    { ...aborted(0), path: snapshotStep.path },
+    snapshotStep,
+    aborted(4),
+    replayStep(4, {
+      changes: [{ seq: 5, id: 70, kind: 'article', op: 'delete' }],
+      cursor: 5,
+      has_more: true,
+      unread_counts: null,
+    }),
+    aborted(5),
+  )
+  const { syncNative, WarmCacheError } = await import('./store')
+  const { ApiTransportError } = await import('./api/client')
+  const { dbCheckpoint } = await import('./db')
+  await expect(syncNative()).rejects.toBeInstanceOf(ApiTransportError)
+  expect(await dbCheckpoint()).toBeUndefined()
+  await syncNative()
+  await expect(syncNative()).rejects.toMatchObject({ epoch: (await dbCheckpoint())?.epoch })
+  const partial = await syncNative().catch((error: unknown) => error)
+  expect(partial).toBeInstanceOf(ApiTransportError)
+  expect(partial).not.toBeInstanceOf(WarmCacheError)
+  expect(await dbCheckpoint()).toMatchObject({ cursor: 5 })
+  server.done()
+})

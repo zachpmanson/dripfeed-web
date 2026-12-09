@@ -9,10 +9,12 @@ export default function ReaderHeader({
   item,
   focusTitle = false,
   actions,
+  readOnly = false,
 }: {
   item: NewsItem
   focusTitle?: boolean
   actions: ReaderActions
+  readOnly?: boolean
 }) {
   const titleRef = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
@@ -42,6 +44,7 @@ export default function ReaderHeader({
       <div className="m-0 flex shrink-0 gap-[0.4rem]">
         <IconButton
           variant="bare"
+          disabled={readOnly}
           title={item.starred ? 'Unstar' : 'Star'}
           onClick={() => actions.setStar(item, !item.starred)}
           className="text-[1.05rem] leading-none"
@@ -54,6 +57,7 @@ export default function ReaderHeader({
         </IconButton>
         <IconButton
           variant="bare"
+          disabled={readOnly}
           title={item.unread ? 'Mark read' : 'Mark unread'}
           onClick={() => actions.setRead(item, !item.unread)}
           className="text-[1.05rem] leading-none"

@@ -1,4 +1,4 @@
-import { ApiError, needsSignIn } from './api/client'
+import { ApiError, ApiTransportError, needsSignIn } from './api/client'
 import {
   fetchArticle,
   fetchArticleImages,
@@ -18,6 +18,8 @@ import {
   dbCheckpoint,
   dbDetailState,
   dbHistoryState,
+  dbRequireRestore,
+  NATIVE_DB_NAME,
 } from './db'
 
 // Serialize requests that can write the mirror in this tab. IndexedDB checkpoint
@@ -29,24 +31,63 @@ function enqueue<T>(operation: () => Promise<T>): Promise<T> {
   return result
 }
 
-const listeners = new Set<() => void>()
-export function onStoreChange(listener: () => void) {
+const listeners = new Set<(fencedEpoch?: string) => void>()
+let restoreChannel: BroadcastChannel | undefined
+const openRestoreChannel = () =>
+  typeof BroadcastChannel === 'function'
+    ? new BroadcastChannel(`${NATIVE_DB_NAME}:restore-fence`)
+    : undefined
+
+export function onStoreChange(listener: (fencedEpoch?: string) => void) {
   listeners.add(listener)
+  if (!restoreChannel) {
+    restoreChannel = openRestoreChannel()
+    if (restoreChannel) {
+      restoreChannel.onmessage = ({ data }) => {
+        if (typeof data === 'string') publish(data)
+      }
+    }
+  }
   return () => {
     listeners.delete(listener)
+    if (!listeners.size) {
+      restoreChannel?.close()
+      restoreChannel = undefined
+    }
   }
 }
-function publish() {
-  for (const listener of listeners) listener()
+function publish(fencedEpoch?: string) {
+  for (const listener of listeners) listener(fencedEpoch)
+}
+function broadcastRestoreFence(epoch: string) {
+  const channel = restoreChannel ?? openRestoreChannel()
+  channel?.postMessage(epoch)
+  if (channel !== restoreChannel) channel?.close()
 }
 
-async function replay() {
+export class WarmCacheError extends ApiTransportError {
+  constructor(
+    public readonly epoch: string,
+    error: ApiTransportError,
+  ) {
+    super(error)
+  }
+}
+
+async function replay(checkForOffline = false) {
+  let allowWarmCache = checkForOffline
   while (true) {
     const checkpoint = await dbCheckpoint()
-    if (!checkpoint) {
-      if (await dbBootstrap(checkpoint, await fetchBootstrap())) {
-        publish()
-        return
+    if (!checkpoint || checkpoint.restoreRequired) {
+      allowWarmCache = false
+      try {
+        if (await dbBootstrap(checkpoint, await fetchBootstrap())) {
+          publish()
+          return
+        }
+      } catch (error) {
+        if (checkpoint?.restoreRequired) publish()
+        throw error
       }
       continue
     }
@@ -54,15 +95,22 @@ async function replay() {
     try {
       page = await fetchChanges(checkpoint.cursor)
     } catch (error) {
+      if (error instanceof ApiTransportError && allowWarmCache) {
+        throw new WarmCacheError(checkpoint.epoch, error)
+      }
       if (!(error instanceof ApiError) || error.status !== 409) throw error
-      // Keep the old committed native snapshot until its replacement is ready.
-      // No legacy database or preferences are opened or cleared here.
-      if (await dbBootstrap(checkpoint, await fetchBootstrap())) {
-        publish()
-        return
+      allowWarmCache = false
+      if (await dbRequireRestore(checkpoint)) {
+        // Notify only after the fence commits, not for a late 409 or a fence
+        // that another tab already installed. Receivers never rebroadcast.
+        broadcastRestoreFence(checkpoint.epoch)
+        if (checkForOffline) publish(checkpoint.epoch)
       }
       continue
     }
+    // Once there is an API response, a later transport failure (e.g. mid-replay)
+    // is not evidence that the initial check was unable to reach the server.
+    allowWarmCache = false
     const applied = await dbApplyChanges(checkpoint, page)
     if (!applied) continue
     if (applied.changed) publish()
@@ -73,7 +121,7 @@ async function replay() {
 let syncing: Promise<void> | undefined
 export function syncNative() {
   if (!syncing)
-    syncing = enqueue(replay).finally(() => {
+    syncing = enqueue(() => replay(true)).finally(() => {
       syncing = undefined
     })
   return syncing
@@ -81,13 +129,19 @@ export function syncNative() {
 
 const rebuilt = 'The native cache was rebuilt. Please select the item or feed again.'
 
-export function loadHistory(epoch: string, scope: HistoryScope) {
+export function loadHistory(epoch: string, scope: HistoryScope, canRequest = () => true) {
   return enqueue(async () => {
     let current = await dbHistoryState(scope.key)
     const before = current.before
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        if (current.checkpoint?.epoch !== epoch || current.before !== before || before === null)
+        if (
+          !canRequest() ||
+          current.checkpoint?.restoreRequired ||
+          current.checkpoint?.epoch !== epoch ||
+          current.before !== before ||
+          before === null
+        )
           return
         const page = await fetchHistory(scope, before)
         if (await dbApplyHistory(current.checkpoint, scope.key, before, page)) return
@@ -103,15 +157,16 @@ export function loadHistory(epoch: string, scope: HistoryScope) {
 }
 
 const articleRequests = new Map<string, Promise<void>>()
-export function loadArticle(epoch: string, id: number) {
+export function loadArticle(epoch: string, id: number, canRequest = () => true) {
   const key = `${epoch}:${id}`
   const pending = articleRequests.get(key)
   if (pending) return pending
   const task = enqueue(async () => {
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      if (!canRequest()) return
       if (attempt > 0) await replay()
       const { checkpoint, cached } = await dbDetailState(id)
-      if (checkpoint?.epoch !== epoch) {
+      if (checkpoint?.restoreRequired || checkpoint?.epoch !== epoch) {
         publish()
         throw new Error(rebuilt)
       }
@@ -120,6 +175,7 @@ export function loadArticle(epoch: string, id: number) {
         publish()
         return
       }
+      if (!canRequest()) return
       const record = await fetchArticle(id)
       if (record.id !== id) throw new Error('Unexpected article returned by the server.')
       const body = sanitizeArticleHtml(record.content, record.url || record.content_base || '')
@@ -140,13 +196,18 @@ export function loadArticle(epoch: string, id: number) {
 
 // A slow publisher must never hold the serialized mirror/write queue. Unlike
 // details, this variant is not applied to IndexedDB or used for list previews.
-export async function loadFulltext(epoch: string, id: number, automatic: boolean) {
+export async function loadFulltext(
+  epoch: string,
+  id: number,
+  automatic: boolean,
+  canRequest = () => true,
+) {
   const stillOwned = async () => {
-    if (await dbCanLoadFulltext(epoch, id, automatic)) return !needsSignIn()
+    if (await dbCanLoadFulltext(epoch, id, automatic)) return canRequest() && !needsSignIn()
     publish() // The mirror may have been rebuilt/updated by another tab.
     return false
   }
-  if (!(await stillOwned())) return null
+  if (!(await stillOwned()) || !canRequest()) return null
   try {
     const { html, base_url } = await fetchFulltext(id)
     if (!(await stillOwned())) return null
@@ -165,10 +226,13 @@ export async function loadArticleImages(
   id: number,
   extracted: boolean,
   signal: AbortSignal,
+  canRequest = () => true,
 ) {
   const stillOwned = async () => {
-    if (signal.aborted || needsSignIn()) return false
-    if (await dbCanLoadFulltext(epoch, id, false)) return !signal.aborted && !needsSignIn()
+    if (!canRequest() || signal.aborted || needsSignIn()) return false
+    if (await dbCanLoadFulltext(epoch, id, false)) {
+      return canRequest() && !signal.aborted && !needsSignIn()
+    }
     publish()
     return false
   }
@@ -185,10 +249,14 @@ export function mutateNative(
   epoch: string,
   write: () => Promise<unknown>,
   onRefreshError: (error: unknown) => void,
+  canRequest = () => true,
 ) {
   return enqueue(async () => {
+    if (!canRequest()) throw new Error('Dripfeed is not connected.')
     await replay()
-    if ((await dbCheckpoint())?.epoch !== epoch) throw new Error(rebuilt)
+    const checkpoint = await dbCheckpoint()
+    if (checkpoint?.restoreRequired || checkpoint?.epoch !== epoch) throw new Error(rebuilt)
+    if (!canRequest()) throw new Error('Dripfeed is not connected.')
     await write()
     try {
       await replay()

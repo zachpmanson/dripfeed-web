@@ -33,6 +33,10 @@ export default function App() {
   const manualSyncPending = useRef(false)
   const refreshOwner = useRef('')
 
+  useEffect(() => {
+    if (!store.ready || store.offline) setAddRequest(null)
+  }, [store.ready, store.offline])
+
   const [bound, setBound] = useState({ epoch: '', reset: 0 })
   useEffect(() => {
     if (!store.epoch || bound.epoch === store.epoch) return
@@ -60,13 +64,17 @@ export default function App() {
     setDimBoilerplate,
   } = useThemePreferences()
 
-  if (store.authFailed || !store.ready || bound.epoch !== store.epoch) {
+  if (store.authFailure || !store.ready || bound.epoch !== store.epoch) {
     return (
-      <SyncGate authFailed={store.authFailed} error={store.error} onRetry={store.actions.syncNow} />
+      <SyncGate
+        authFailure={store.authFailure}
+        error={store.error}
+        onRetry={store.actions.syncNow}
+      />
     )
   }
 
-  const { pool, feeds, folders, loadingMore } = store
+  const { pool, feeds, folders, loadingMore, offline } = store
 
   const model = buildAppViewModel({
     pool,
@@ -125,23 +133,31 @@ export default function App() {
         syncing={store.syncing}
         poolLength={pool.length}
         onSync={syncNow}
-        onAdd={() => setAddRequest(++addSequence.current)}
+        onAdd={offline ? undefined : () => setAddRequest(++addSequence.current)}
         onSettings={() => setShowSettings(true)}
       />
 
+      {offline && (
+        <p
+          role="status"
+          className="m-0 border-b border-app-border bg-app-panel px-4 py-2 text-sm text-app-accent"
+        >
+          Offline · Read-only. Showing cached articles. Use Refresh to reconnect.
+        </p>
+      )}
       <ErrorToast error={store.error} onDismiss={store.actions.clearError} />
 
       <main
         className={`grid min-h-0 flex-1 ${newspaper ? 'grid-cols-[14rem_minmax(0,1fr)]' : 'grid-cols-[14rem_minmax(16rem,24rem)_1fr]'}`}
       >
         <Sidebar
-          key={store.epoch}
+          key={`${store.epoch}:${Boolean(offline)}`}
           feeds={feeds}
           folders={folders}
           items={pool}
           view={view}
-          mutate={store.mutate}
-          showFavicons={showFavicons}
+          mutate={offline ? undefined : store.mutate}
+          showFavicons={showFavicons && !offline}
           rarityStats={rarStats}
           revealFeed={{ id: view.kind === 'feed' ? view.id : 0, nonce: revealNonce }}
           onSelect={(v) => {
@@ -153,9 +169,7 @@ export default function App() {
           <ItemList
             newspaper={newspaper}
             active={!newspaperReader}
-            onStar={(item) => {
-              void store.actions.setStar(item, !item.starred)
-            }}
+            onStar={offline ? undefined : (item) => void store.actions.setStar(item, !item.starred)}
             items={visibleItems}
             windowKey={
               newspaper && newspaperReload.key === viewKey
@@ -165,12 +179,14 @@ export default function App() {
             selectedId={detailId}
             feedTitle={feedTitle}
             feedById={feedById}
-            showFavicons={showFavicons}
-            singleClickRead={singleClickRead}
+            showFavicons={showFavicons && !offline}
+            singleClickRead={!offline && singleClickRead}
             onSelect={setSelectedId}
-            onRead={(item: NewsItem) => {
-              void store.actions.setRead(item, !item.unread)
-            }}
+            onRead={
+              offline
+                ? undefined
+                : (item: NewsItem) => void store.actions.setRead(item, !item.unread)
+            }
             rarityMode={sortMode === 'rarity'}
             rarityStats={rarStats}
             emptyText={moreServer ? 'No matching items loaded yet.' : 'No matching items.'}
@@ -195,10 +211,12 @@ export default function App() {
               key={`${store.epoch}:${detailId}`}
               item={readerItem}
               articleId={detailId}
-              loadArticle={store.actions.openArticle}
-              loadFulltext={store.actions.openFulltext}
-              loadImages={store.actions.openImages}
+              readOnly={offline}
+              loadArticle={offline ? undefined : store.actions.openArticle}
+              loadFulltext={offline ? undefined : store.actions.openFulltext}
+              loadImages={offline ? undefined : store.actions.openImages}
               autoExtract={
+                !offline &&
                 selectedId !== null &&
                 readerItem !== null &&
                 feeds.get(readerItem.feedId)?.fullTextEnabled === true
@@ -224,7 +242,7 @@ export default function App() {
           )}
         </div>
       </main>
-      {addRequest !== null && (
+      {!offline && addRequest !== null && (
         <AddModal
           key={addRequest}
           folders={folders}

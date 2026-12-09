@@ -23,7 +23,7 @@ export default function ItemRow({
   showFavicons: boolean
   singleClickRead: boolean
   onSelect: (id: number) => void
-  onRead: (item: NewsItem) => void
+  onRead?: (item: NewsItem) => void
   rarityMode: boolean
   rarityStats?: Map<number, RarityInfo>
 }) {
@@ -36,17 +36,17 @@ export default function ItemRow({
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           onSelect(item.id)
-          if (singleClickRead && item.unread) onRead(item)
+          if (singleClickRead && item.unread) onRead?.(item)
         }
       }}
       onClick={() => {
         onSelect(item.id)
         // Single-click read mode flips unread → read only; selecting an
         // already-read item must not mark it unread again.
-        if (singleClickRead && item.unread) onRead(item)
+        if (singleClickRead && item.unread) onRead?.(item)
       }}
       onDoubleClick={() => {
-        if (!singleClickRead) onRead(item)
+        if (!singleClickRead) onRead?.(item)
       }}
     >
       <div

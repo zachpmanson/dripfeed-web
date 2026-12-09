@@ -30,7 +30,7 @@ export default function AppHeader({
   syncing: boolean
   poolLength: number
   onSync: () => void
-  onAdd: () => void
+  onAdd?: () => void
   onSettings: () => void
 }) {
   return (
@@ -74,7 +74,12 @@ export default function AppHeader({
         >
           <Spinner />
         </IconButton>
-        <IconButton className="add-btn" title="Add feed or folder" onClick={onAdd}>
+        <IconButton
+          className="add-btn"
+          title="Add feed or folder"
+          disabled={!onAdd}
+          onClick={() => onAdd?.()}
+        >
           <IconPlus className="btn-icon" aria-hidden="true" />
         </IconButton>
         <IconButton className="add-btn" title="Settings" onClick={onSettings}>

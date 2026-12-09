@@ -52,9 +52,81 @@ export interface ChangePage {
   unread_counts: Record<number, number> | null
 }
 
-export const fetchBootstrap = () => request<Bootstrap>('/bootstrap?recent=10')
-export const fetchChanges = (after: number) =>
-  request<ChangePage>(`/changes?after=${after}&limit=200`)
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+const isInteger = (value: unknown): value is number => Number.isSafeInteger(value)
+const isId = (value: unknown) => isInteger(value) && value > 0
+const isCursor = (value: unknown) => isInteger(value) && value >= 0
+const isString = (value: unknown) => typeof value === 'string'
+const isBoolean = (value: unknown) => typeof value === 'boolean'
+const isFolder = (row: unknown) => isRecord(row) && isId(row.id) && isString(row.name)
+const isFeed = (row: unknown) =>
+  isRecord(row) &&
+  isId(row.id) &&
+  (row.folder_id === null || isId(row.folder_id)) &&
+  isString(row.url) &&
+  isString(row.title) &&
+  isString(row.source_title) &&
+  isString(row.poll_error) &&
+  (row.full_text_enabled === undefined || isBoolean(row.full_text_enabled))
+const isArticle = (row: unknown) =>
+  isRecord(row) &&
+  isId(row.id) &&
+  isId(row.feed_id) &&
+  isString(row.title) &&
+  isString(row.url) &&
+  (row.published === null || isInteger(row.published)) &&
+  isBoolean(row.read) &&
+  isBoolean(row.starred)
+const isCounts = (value: unknown) =>
+  isRecord(value) &&
+  Object.entries(value).every(([id, count]) => isId(Number(id)) && isCursor(count))
+
+function isChange(row: unknown) {
+  if (!isRecord(row) || !isId(row.seq) || !isId(row.id)) return false
+  if (row.op === 'delete')
+    return row.kind === 'folder' || row.kind === 'feed' || row.kind === 'article'
+  if (row.op !== 'upsert' || !isRecord(row.record) || row.record.id !== row.id) return false
+  if (row.kind === 'folder') return isFolder(row.record)
+  if (row.kind === 'feed') return isFeed(row.record)
+  if (row.kind === 'article') return isArticle(row.record)
+  return row.kind === 'feed_read' && isId(row.record.max_article_id)
+}
+
+function unsupported(): never {
+  throw new Error('Invalid sync response. Update the native API and web preview together.')
+}
+
+export async function fetchBootstrap(): Promise<Bootstrap> {
+  const data = await request<unknown>('/bootstrap?recent=10')
+  if (
+    !isRecord(data) ||
+    !isCursor(data.cursor) ||
+    !isCounts(data.unread_counts) ||
+    !Array.isArray(data.folders) ||
+    !data.folders.every(isFolder) ||
+    !Array.isArray(data.feeds) ||
+    !data.feeds.every(isFeed) ||
+    !Array.isArray(data.articles) ||
+    !data.articles.every(isArticle)
+  )
+    unsupported()
+  return data as unknown as Bootstrap
+}
+
+export async function fetchChanges(after: number): Promise<ChangePage> {
+  const data = await request<unknown>(`/changes?after=${after}&limit=200`)
+  if (
+    !isRecord(data) ||
+    !isCursor(data.cursor) ||
+    !isBoolean(data.has_more) ||
+    (data.has_more ? data.unread_counts !== null : !isCounts(data.unread_counts)) ||
+    !Array.isArray(data.changes) ||
+    !data.changes.every(isChange)
+  )
+    unsupported()
+  return data as unknown as ChangePage
+}
 export const fetchArticle = (id: number) =>
   request<ArticleRecord & { content: string; content_base?: string; attachment_url?: string }>(
     `/articles/${id}`,
