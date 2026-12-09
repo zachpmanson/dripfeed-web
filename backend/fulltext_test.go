@@ -166,7 +166,7 @@ func TestFulltextAPISeparatePersistenceAndEligibility(t *testing.T) {
 	seedFulltext(t, db, 2)
 	var fetches atomic.Int32
 	serve := func(db *sql.DB) *httptest.Server {
-		s := httptest.NewServer(apiWithFulltext(db, testOrigin, func(_ context.Context, raw string, _ validators) (fetched, error) {
+		s := httptest.NewServer(apiWithFulltext(db, testOrigin, nil, func(_ context.Context, raw string, _ validators) (fetched, error) {
 			fetches.Add(1)
 			if raw == "http://publisher.example.org/2" {
 				return fetched{}, fmt.Errorf("upstream 401: secret query")

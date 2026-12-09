@@ -20,16 +20,17 @@ func main() {
 	address := flag.String("listen", "127.0.0.1:8787", "loopback IP and port")
 	path := flag.String("db", "dripfeed.sqlite", "SQLite database file")
 	origin := flag.String("origin", "", "exact public browser origin, e.g. https://feeds.example.org; empty disables Origin-bearing writes")
+	feedKeyFile := flag.String("feed-key-file", "", "private file containing a raw 32-byte feed credential key")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *address, *path, *origin); err != nil {
+	if err := run(ctx, *address, *path, *origin, *feedKeyFile); err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, address, path, origin string) error {
+func run(ctx context.Context, address, path, origin, feedKeyFile string) error {
 	addr, err := netip.ParseAddrPort(address)
 	if err != nil || !addr.Addr().IsLoopback() || addr.Addr().Zone() != "" {
 		return errors.New("-listen must be a loopback IP and port")
@@ -50,8 +51,12 @@ func run(ctx context.Context, address, path, origin string) error {
 		return err
 	}
 	defer listener.Close()
+	feedKey, keyErr := loadFeedKey(feedKeyFile)
+	if feedKeyFile != "" && keyErr != nil {
+		log.Print("feed credential key file is unusable; private feeds are disabled")
+	}
 	srv := &http.Server{
-		Handler:           newAPI(db, origin),
+		Handler:           newAPI(db, origin, feedKey),
 		ReadHeaderTimeout: 4 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,
@@ -59,7 +64,8 @@ func run(ctx context.Context, address, path, origin string) error {
 		MaxHeaderBytes:    16 << 10,
 	}
 	dialer := &net.Dialer{}
-	p := poller{db: db, fetch: safeFetcher(net.DefaultResolver.LookupNetIP, dialer.DialContext), now: time.Now}
+	rss := rssFetcher{newFeedTransport(net.DefaultResolver.LookupNetIP, dialer.DialContext)}
+	p := poller{db: db, fetch: rss.request(nil), fetchPrivate: rss.private, feedKey: feedKey, now: time.Now}
 	workerCtx, cancelWorker := context.WithCancel(ctx)
 	workerDone := make(chan struct{})
 	go func() {

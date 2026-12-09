@@ -21,9 +21,16 @@ an independent context without caching off-page articles. Extraction coverage
 includes alternate bodies, fallback, sanitization, and keyboard feed settings.
 A simulated 401 exercises the app's sign-in gate. Separately, a loopback-only fixture sends an actual HTTP Basic challenge
 and verifies navigation and app reload using browser-supplied synthetic
-credentials in a fresh context. It does not exercise the manual browser prompt,
-live accounts, live feeds, or Caddy. Native replay/bootstrap/auth tests are in
-Vitest.
+credentials in a fresh context. That authenticated context adds a protected RSS
+subscription with a separate synthetic pair. It checks keyboard entry, password
+masking, HTTPS validation and form resets. It checks that dismissal before POST
+skips the write, an in-flight POST cannot close a newer Add form, and create
+output, OPML, URL, local/session storage and IndexedDB contain no feed credential
+canary. A
+fixture-only SQLite trigger parks new subscriptions so this browser test never
+contacts a publisher. The Go transport/authentication tests use synthetic DNS
+and in-memory TLS. No manual browser prompt, live accounts, live feeds or Caddy
+are exercised. Native replay/bootstrap/auth tests are in Vitest.
 
 # Browser regression: article table centering
 

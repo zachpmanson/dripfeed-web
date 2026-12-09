@@ -71,8 +71,10 @@ unread totals. Older bundles do not replay bulk reads and are not supported.
   a successful API check before showing cached data.
 - Add/rename/move/delete subscriptions, and create/rename/delete empty folders.
   Feed polling is asynchronous. A failed poll is shown in the feed row tooltip.
-  Per-feed credentials, server favicons, manual feed polling, and folder-wide or
-  global mark-all-read are not available in this preview.
+  Password-protected HTTPS feeds can supply a write-only Basic Auth pair in Add
+  Feed when the server has a [feed key](backend/README.md#password-protected-rss).
+  Server favicons, manual feed polling, and folder-wide or global mark-all-read
+  are not available in this preview.
 - IndexedDB `dripfeed-native-v1` and native URL item/scope IDs are separate from
   the old reader. A cursor-ahead 409 still atomically reboots the native cache
   when the mismatch is detectable. **Close all preview tabs before switching,

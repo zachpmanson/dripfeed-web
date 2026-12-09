@@ -41,7 +41,7 @@ func dbForTest(t *testing.T, path string) *sql.DB {
 
 func apiForTest(t *testing.T, db *sql.DB) *httptest.Server {
 	t.Helper()
-	s := httptest.NewServer(newAPI(db, testOrigin))
+	s := httptest.NewServer(newAPI(db, testOrigin, nil))
 	t.Cleanup(s.Close)
 	return s
 }
@@ -247,7 +247,7 @@ SELECT CASE WHEN i=57 THEN ? ELSE ? END, i, 'Entry '||i, '', 'fixture', i=56, i=
 			r.Header.Set(k, v)
 		}
 		w := httptest.NewRecorder()
-		newAPI(db, testOrigin).ServeHTTP(w, r)
+		newAPI(db, testOrigin, nil).ServeHTTP(w, r)
 		if w.Code != 403 {
 			t.Fatalf("untrusted request: %d %s", w.Code, w.Body)
 		}
@@ -412,7 +412,7 @@ func TestBrowserAndJSONGuards(t *testing.T) {
 	native := httptest.NewRequest("POST", "/api/v1/folders", strings.NewReader(good))
 	native.Header.Set("Content-Type", "application/json; charset=UTF-8")
 	w := httptest.NewRecorder()
-	newAPI(db, "").ServeHTTP(w, native)
+	newAPI(db, "", nil).ServeHTTP(w, native)
 	if w.Code != 201 {
 		t.Fatalf("native write: %d %s", w.Code, w.Body)
 	}
@@ -477,7 +477,7 @@ INSERT INTO changes(kind,entity_id,op,record) VALUES ('feed',1,'upsert','` + leg
 	}
 	db := dbForTest(t, path)
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 3 {
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 4 {
 		t.Fatalf("version %d: %v", version, err)
 	}
 	s := apiForTest(t, db)

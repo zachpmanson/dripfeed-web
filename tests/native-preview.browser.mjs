@@ -1,7 +1,8 @@
 // Standalone, bounded smoke. Real Go handler and SQLite, real Vite and Chromium.
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { createServer as tcpServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -26,8 +27,19 @@ try {
   const origin = `http://127.0.0.1:${port}`
   const binary = join(work, 'dripfeed')
   const dbPath = join(work, 'smoke.sqlite')
+  const keyPath = join(work, 'feed.key')
+  await writeFile(keyPath, randomBytes(32), { mode: 0o600 })
   execFileSync('go', ['build', '-p=2', '-o', binary, '.'], { cwd: 'backend', stdio: 'inherit' })
-  go = spawn(binary, ['-listen', '127.0.0.1:0', '-db', dbPath, '-origin', origin])
+  go = spawn(binary, [
+    '-listen',
+    '127.0.0.1:0',
+    '-db',
+    dbPath,
+    '-origin',
+    origin,
+    '-feed-key-file',
+    keyPath,
+  ])
   const target = await new Promise((resolve, reject) => {
     let stderr = ''
     const deadline = setTimeout(() => reject(new Error(`Go did not start: ${stderr}`)), 10_000)
@@ -44,14 +56,17 @@ try {
       reject(new Error(stderr))
     })
   })
-  // Seed only older history. The worker will never fetch this fixture (parked
-  // next_poll and a reserved, rejected .invalid hostname as a second guard).
+  // Seed only older history. Park new subscriptions in the same transaction
+  // as their INSERT so the runner never makes outbound feed requests.
   const db = new DatabaseSync(dbPath)
   try {
     db.exec(`INSERT INTO folders(name) VALUES ('Synthetic folder');
       INSERT INTO feeds(folder_id,url,source_title,next_poll) VALUES
       (1,'https://feed.invalid/rss','Synthetic feed',4102444800),
-      (1,'https://feed.invalid/bulk','Bulk fixture feed',4102444800);`)
+      (1,'https://feed.invalid/bulk','Bulk fixture feed',4102444800);
+      CREATE TRIGGER smoke_park_new_subscriptions AFTER INSERT ON feeds BEGIN
+        UPDATE feeds SET next_poll=4102444800 WHERE id=NEW.id;
+      END;`)
     const insert = db.prepare(`INSERT INTO articles
       (feed_id,item_key,title,url,published,content,is_read,starred) VALUES (?,?,?,?,?,?,?,?)`)
     db.exec('BEGIN')
@@ -122,17 +137,29 @@ try {
   const ctx = await browser.newContext({ serviceWorkers: 'block' })
   const calls = []
   const blocked = []
-  const localOnly = (route) => {
+  let holdReplay, holdFeedPost
+  const localOnly = async (route) => {
     const req = route.request()
     const url = new URL(req.url())
     if (url.origin !== origin || url.pathname.startsWith('/apps')) {
       blocked.push(req.url())
       return route.abort()
     }
+    if (url.pathname === '/api/v1/changes' && holdReplay) {
+      const gate = holdReplay
+      holdReplay = undefined
+      await gate
+    }
+    if (url.pathname === '/api/v1/feeds' && req.method() === 'POST' && holdFeedPost) {
+      const gate = holdFeedPost
+      holdFeedPost = undefined
+      await gate
+    }
     if (url.pathname.startsWith('/api/')) calls.push(`${req.method()} ${url.pathname}${url.search}`)
     return route.continue()
   }
   await ctx.route('**/*', localOnly)
+  ctx.setDefaultNavigationTimeout(30_000) // Cold Vite dependency optimization can take longer than UI actions.
   const page = await ctx.newPage()
   page.setDefaultTimeout(10_000)
   const errors = []
@@ -403,6 +430,7 @@ try {
     serviceWorkers: 'block',
     httpCredentials: { ...credentials, origin },
   })
+  authenticated.setDefaultNavigationTimeout(30_000)
   await authenticated.route('**/*', localOnly)
   const authTab = await authenticated.newPage()
   authTab.setDefaultTimeout(10_000)
@@ -416,6 +444,151 @@ try {
   assert(authorized.includes('/api/v1/folders'))
   assert(authorized.includes('/api/v1/bootstrap?recent=10'))
   assert(authorized.some((url) => url.startsWith('/api/v1/changes?')))
+
+  // An authenticated app session sends a separate, write-only RSS pair.
+  const pair = { username: 'rss-fixture-user-875a', password: 'rss-fixture-password-63c7' }
+  const feedUrl = 'https://news.example.org/synthetic-private-feed.xml'
+  const addButton = authTab.getByRole('button', { name: 'Add feed or folder' })
+  await addButton.click()
+  const add = authTab.getByRole('dialog', { name: 'Add', exact: true })
+  const checkbox = add.getByRole('checkbox', { name: 'Feed requires HTTP Basic authentication' })
+  const user = add.getByLabel('Feed username')
+  const pass = add.getByLabel('Feed password')
+  const enterPair = async () => {
+    await user.fill(pair.username)
+    await pass.fill(pair.password)
+  }
+  const fieldsAreBlank = async () => {
+    assert.equal(await user.inputValue(), '')
+    assert.equal(await pass.inputValue(), '')
+  }
+  await checkbox.focus()
+  await authTab.keyboard.press('Space')
+  assert.equal(await checkbox.isChecked(), true)
+  await authTab.keyboard.press('Tab')
+  assert.equal(await user.evaluate((input) => input === document.activeElement), true)
+  assert.equal(await pass.getAttribute('type'), 'password')
+  await enterPair()
+  await checkbox.uncheck()
+  await checkbox.check()
+  await fieldsAreBlank()
+  await enterPair()
+  await add.getByRole('tab', { name: 'Folder' }).click()
+  await add.getByRole('tab', { name: 'Feed' }).click()
+  await checkbox.check()
+  await fieldsAreBlank()
+  await enterPair()
+  await authTab.keyboard.press('Escape')
+  await add.waitFor({ state: 'hidden' })
+  await addButton.click()
+  await checkbox.check()
+  await fieldsAreBlank()
+  await enterPair()
+  const url = add.getByLabel('URL', { exact: true })
+  await url.fill(feedUrl.replace('https:', 'http:'))
+  const feedPosts = () => calls.filter((call) => call === 'POST /api/v1/feeds').length
+  const postsBefore = feedPosts()
+  await add.getByRole('button', { name: 'Add feed', exact: true }).click()
+  await add.getByText('Feed credentials require an HTTPS URL', { exact: true }).waitFor()
+  assert.equal(feedPosts(), postsBefore)
+  // Hold the mutation's pre-POST replay, dismiss the original form, and
+  // queue a replacement. The next POST must come from the replacement.
+  const replayGate = Promise.withResolvers()
+  holdReplay = replayGate.promise
+  const preflight = authTab.waitForRequest('**/api/v1/changes?*')
+  const submitFeed = () => add.getByRole('button', { name: 'Add feed', exact: true }).click()
+  await url.fill('https://news.example.org/abandoned.xml')
+  await submitFeed()
+  await preflight
+  await authTab.keyboard.press('Escape')
+  await add.waitFor({ state: 'hidden' })
+  await addButton.click()
+  await checkbox.check()
+  await fieldsAreBlank()
+  await enterPair()
+  await url.fill(feedUrl)
+
+  // Hold that replacement's POST once the browser has sent it. Dismissing
+  // now cannot retract the POST, but its success must not close a third form.
+  const postGate = Promise.withResolvers()
+  holdFeedPost = postGate.promise
+  const isFeedPost = (request) =>
+    request.method() === 'POST' && request.url().endsWith('/api/v1/feeds')
+  const posting = authTab.waitForRequest(isFeedPost)
+  await submitFeed()
+  replayGate.resolve()
+  assert.deepEqual((await posting).postDataJSON(), {
+    url: feedUrl,
+    folder_id: null,
+    credentials: pair,
+  })
+  await add.getByRole('button', { name: 'close' }).click()
+  await add.waitFor({ state: 'hidden' })
+  await addButton.click()
+  const newerUrl = 'https://news.example.org/newer-draft.xml'
+  await url.fill(newerUrl)
+  await checkbox.check()
+  await fieldsAreBlank()
+  await enterPair()
+
+  const creation = authTab.waitForResponse((response) => isFeedPost(response.request()))
+  postGate.resolve()
+  const created = await creation
+  assert.equal(created.status(), 201)
+  assert(authorized.includes('/api/v1/feeds')) // Fixture server verified the separate browser Basic header.
+  // The newer dialog makes the nav inaccessible, but its rows still render.
+  await authTab.locator('nav').getByText(feedUrl, { exact: true }).waitFor()
+  assert.equal(await url.inputValue(), newerUrl)
+  assert.equal(await pass.inputValue(), pair.password)
+  assert.equal(feedPosts(), postsBefore + 1)
+  await authTab.keyboard.press('Escape')
+  await add.waitFor({ state: 'hidden' })
+
+  const artifacts = [await created.text()]
+  await authTab.reload()
+  await authTab.locator('nav').waitFor()
+  const browserState = await authTab.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('dripfeed-native-v1')
+      request.onerror = () => reject(request.error)
+      request.onsuccess = () => resolve(request.result)
+    })
+    try {
+      const stores = [...db.objectStoreNames]
+      const tx = db.transaction(stores, 'readonly')
+      const data = await Promise.all(
+        stores.map(
+          (store) =>
+            new Promise((resolve, reject) => {
+              const request = tx.objectStore(store).getAll()
+              request.onerror = () => reject(request.error)
+              request.onsuccess = () => resolve(request.result)
+            }),
+        ),
+      )
+      return JSON.stringify([localStorage, sessionStorage, ...data])
+    } finally {
+      db.close()
+    }
+  })
+  assert(browserState.includes(feedUrl), 'private feed metadata should be mirrored')
+  artifacts.push(browserState, authTab.url())
+  await authTab.getByRole('button', { name: 'Settings' }).click()
+  const exported = authTab.waitForEvent('download')
+  await authTab.getByRole('button', { name: 'Export OPML', exact: true }).click()
+  const opml = await readFile(await (await exported).path(), 'utf8')
+  assert(opml.includes(`xmlUrl="${feedUrl}"`))
+  artifacts.push(opml)
+  const tokens = [
+    ...Object.values(pair),
+    Buffer.from(`${pair.username}:${pair.password}`).toString('base64'),
+  ]
+  for (const artifact of artifacts) {
+    assert(
+      tokens.every((token) => !artifact.includes(token)),
+      'found feed credentials in an exported or persisted artifact',
+    )
+  }
   assert.deepEqual(blocked, [])
   assert.deepEqual(errors, [])
   console.log(
@@ -429,7 +602,9 @@ try {
           'full article: manual fallback, keyboard feed settings, explicit-open auto-load, native sanitizer, alternate body toggle',
           'transient retry',
           'missing detail return',
-          'local Basic Auth',
+          'local app Basic Auth separate from write-only feed credentials',
+          'feed credential keyboard entry and reset; no credential artifacts in browser storage or OPML',
+          'dismissed queued form never POSTs; an in-flight POST cannot close a newer form',
         ],
         calls,
         auth: { challenges, authorized },

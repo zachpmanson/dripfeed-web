@@ -25,7 +25,9 @@ export default function App() {
   const { sortMode, setSortMode, showMode, setShowMode } = useListPreferences()
   const { presentation, setPresentation, newspaper } = usePresentation()
   const store = useStore(view, showMode)
-  const [showAdd, setShowAdd] = useState(false)
+  const [addRequest, setAddRequest] = useState<number | null>(null)
+  const addSequence = useRef(0)
+  const closeAdd = () => setAddRequest((current) => (current === addRequest ? null : current))
   const [showSettings, setShowSettings] = useState(false)
   const [newspaperReload, setNewspaperReload] = useState({ key: '', nonce: 0 })
   const manualSyncPending = useRef(false)
@@ -37,7 +39,7 @@ export default function App() {
     const rebuilt = store.resetCount !== bound.reset
     bindCache(store.epoch, rebuilt)
     if (rebuilt) {
-      setShowAdd(false)
+      setAddRequest(null)
       setShowSettings(false)
     }
     setBound({ epoch: store.epoch, reset: store.resetCount })
@@ -123,7 +125,7 @@ export default function App() {
         syncing={store.syncing}
         poolLength={pool.length}
         onSync={syncNow}
-        onAdd={() => setShowAdd(true)}
+        onAdd={() => setAddRequest(++addSequence.current)}
         onSettings={() => setShowSettings(true)}
       />
 
@@ -221,12 +223,13 @@ export default function App() {
           )}
         </div>
       </main>
-      {showAdd && (
+      {addRequest !== null && (
         <AddModal
+          key={addRequest}
           folders={folders}
           mutate={store.mutate}
-          onClose={() => setShowAdd(false)}
-          onCreated={() => setShowAdd(false)}
+          onClose={closeAdd}
+          onCreated={closeAdd}
         />
       )}
       {showSettings && (

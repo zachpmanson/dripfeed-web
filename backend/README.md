@@ -9,14 +9,14 @@ From the repo root:
 ```sh
 nix develop
 cd backend
-export GOFLAGS=-p=2 GOMAXPROCS=2
+export GOFLAGS=-p=2 GOMAXPROCS=2 RAYON_NUM_THREADS=2
 go test ./...
 go vet ./...
 go test -race ./...
 go run . -listen 127.0.0.1:8787 -db dripfeed.sqlite -origin http://127.0.0.1:8787
 ```
 
-`-listen` accepts only loopback IP literals. `-db` defaults to `dripfeed.sqlite`; use a private, persistent directory and only one server process per database. Keep backups (stop the process before taking a file copy). With no `-origin`, writes carrying an `Origin` header are rejected; native/CLI requests without that header still work. Example local calls:
+`-listen` accepts only loopback IP literals. `-db` defaults to `dripfeed.sqlite`; use a persistent, service-owned directory with mode `0700` and only one server process per database. New databases are created with mode `0600`; the service does not change permissions on existing or restored files. Before starting, verify service ownership and owner-only permissions on the database and any SQLite sidecar files. Keep backups owner-only too, and stop the process before taking a file copy. With no `-origin`, writes carrying an `Origin` header are rejected; native/CLI requests without that header still work. Example local calls:
 
 ```sh
 curl -H 'Content-Type: application/json' -d '{"url":"https://example.org/feed.xml"}' http://127.0.0.1:8787/api/v1/feeds
@@ -32,7 +32,7 @@ Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated int
 | `GET /folders`, `GET /feeds` | List records in ID order. |
 | `POST /folders`, `PATCH /folders/{id}` | Body `{"name":"Reading"}`. Folders are flat. |
 | `DELETE /folders/{id}` | Empty folders only; move or delete their feeds first (`409` otherwise). |
-| `POST /feeds` | `{"url":"https://…","title":"Optional override","folder_id":null}`. Only `url` is required. The feed is queued, not fetched on the request. URL is immutable; duplicate normalized URLs return `409`. |
+| `POST /feeds` | `{"url":"https://…","title":"Optional override","folder_id":null}`. Only `url` is required. An optional write-only `credentials` pair is described below. No query parameters. The feed is queued, not fetched on the request. URL is immutable; duplicate normalized URLs return `409`. |
 | `PATCH /feeds/{id}` | Set `title` (empty uses `source_title`) and/or `folder_id` (`null` moves to root). Set `full_text_enabled` to opt in to extraction on explicit reader opens (default `false`; also accepted on create). Feed data includes `source_title`, `last_checked`, `last_success` and `poll_error` (empty on success). |
 | `DELETE /feeds/{id}` | Deletes the subscription and all its articles. |
 | `POST /feeds/{id}/read` | Body `{"read":true}`. Marks every unread article in the feed read atomically, preserving stars and bodies. Logs one `feed_read` change if anything changed. Returns `204` for both a real batch and a no-op. |
@@ -49,6 +49,20 @@ For sync, bootstrap into a new/cleared local cache. Apply changes in `seq` order
 
 Use the new API and web bundle [as a pair](../README.md#local-startup) on the preview origin; older bundles ignore `feed_read`, and older APIs do not provide totals. For the web preview, close all preview tabs **before** switching, restoring, or resetting the database, then clear the preview origin's native IndexedDB cache before reopening. Leaving tabs open during a database change is unsupported. Cursor-ahead `409` still triggers rebootstrap where detectable. A server generation precondition (especially for writes) is desirable before production; it is not part of this preview protocol.
 
+## Password-protected RSS
+
+In **Add → Feed**, enable **Feed requires HTTP Basic authentication** and enter the publisher's credentials, not your Dripfeed sign-in. API writes include `"credentials":{"username":"…","password":"…"}` only on `POST /feeds`. The username is 1–256 UTF-8 bytes and cannot contain `:`; the password is 0–1024 UTF-8 bytes. Both keys are required when the pair is included. Control characters are not allowed, and whitespace is not trimmed. HTTPS feeds only. Omit the field for public feeds; neither `null` nor credential updates are supported. The app doesn't store form values in browser storage. As with other password fields, use a trusted browser profile and don't ask a password manager or devtools to save them.
+
+Supply `-feed-key-file /path/to/service/feed.key` at startup. It must be a regular file containing exactly **32 random bytes** (not hex/base64 or newline-terminated text), readable by the service, with no group or other permissions (e.g. `0400` or `0600`). To provision a new key, run the following **once** in an owner-only directory as the service user (or provision it through your service manager's private credential facility):
+
+```sh
+(umask 077; set -C; head -c 32 /dev/urandom > feed.key)
+```
+
+The service loads the key on startup. Credential pairs are stored only as AES-256-GCM ciphertext, bound to the feed's ID and normalized URL. Keep the key separate from SQLite and its backups; back it up securely and separately for recovery. The database, backups, and browser profile still contain private feed content. A protected create returns `503` without adding a subscription if the key is missing, unusable, or cannot open every existing protected row. With no protected rows, there is no existing key to verify against. Existing protected feeds that cannot be decrypted fail polling without any anonymous retry. Public feeds work without a usable key. Restore the same key and restart after fixing key configuration; normal poll backoff still applies.
+
+To rotate a publisher password, revoke the old pair upstream, then delete the subscription and re-add it with the new pair. **This deletes that feed's article history and read/star state**; export OPML first if you need a subscription list (it includes URLs but not credentials). Do not update rows by hand. For a compromised service key, revoke any affected publisher credentials, remove the protected subscriptions, provision a new service key and restart, then re-add the protected subscriptions. No in-place rotation or re-encryption is provided. Do not enable request-body/Authorization tracing at the proxy, service or publisher. The publisher sees the pair and controls the RSS content: it must not echo secrets into feed text or URLs.
+
 ## Caddy routing contract (future, not configured here)
 
 Serve this API on the **same HTTPS origin** as the web app. Protect both `/api` and `/api/*` (all methods, **including reads**) with the existing Caddy Basic Auth using `creds.zach` as on the Stash vhost. Do not change `/apps/*`. Preserve the full request path and `Origin` when proxying to a separately agreed loopback port (`8787` is a local default, not a deployment decision). Caddy terminates TLS and must strip downstream `Authorization` before proxying (e.g. `header_up -Authorization`); send no credential or identity headers to the backend. Set `-origin` to the exact serialized public origin, e.g. `https://feeds.example.org` without a trailing slash. There is no backend auth or CORS, so do not expose its listener or route around Basic Auth. Other local processes can access the loopback listener. If local workloads are not all trusted, use a permission-restricted Unix socket or equivalent isolation before going live.
@@ -57,7 +71,7 @@ Serve this API on the **same HTTPS origin** as the web app. Protect both `/api` 
 
 There are at most 128 folders and 128 subscriptions. One worker picks due feeds every 15 seconds, with at most 16 polls per pass and one fetch at a time. Success schedules another poll in 30 minutes; failure retains articles and validators and retries with 1–60 minute capped exponential backoff. Direct HTTP responses support ETag and Last-Modified; validators are not forwarded across redirects. RSS/Atom ingestion considers the first 200 entries per successful response, deduplicating by per-feed GUID/Atom ID, then usable link, then a title/date or content fallback. Repeated entries keep the original content and local read/star state.
 
-Feed requests are credential-free HTTP(S) on standard ports with no ambient proxy, cookies, or referrer. Do not subscribe to URLs with secrets in the path or query: URLs appear in the API and change log. DNS answers and connected literals must be public; each of up to three redirects is rechecked, and HTTPS-to-HTTP redirects are rejected. Deadline: 12 seconds per fetch; body: 2 MiB, identity encoding only. XML depth, tokens, attributes and namespace work are bounded; feeds with `xml:base` are rejected. Tests inject synthetic feeds and synthetic DNS/connections and do not exercise public services.
+Feed requests use standard ports with no ambient proxy, cookies, or referrer. Do not subscribe to URLs with secrets in the path or query: URLs appear in the API, change log and OPML. Only RSS polling can use the configured Basic pair, and only at the original validated HTTPS origin; same-origin path redirects work, but redirects to other origins are blocked before a connection. Authenticated polls do not store or reuse upstream validators, and their final request query is not inherited when resolving relative article links. Upstream auth failures are feed poll statuses, not browser authentication challenges. DNS answers and connected literals must be public; each of up to three redirects is rechecked, and HTTPS-to-HTTP redirects are rejected. Deadline: 12 seconds per fetch; body: 2 MiB, identity encoding only. XML depth, tokens, attributes and namespace work are bounded; feeds with `xml:base` are rejected. Tests inject synthetic feeds and synthetic DNS/connections and do not exercise public services.
 
 ## Full article extraction
 

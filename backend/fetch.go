@@ -170,7 +170,7 @@ type fetched struct {
 type fetcher func(context.Context, string, validators) (fetched, error)
 
 func safeFetcher(lookup resolver, connect connector) fetcher {
-	return pinnedFetcher(lookup, connect, false, "")
+	return rssFetcher{newFeedTransport(lookup, connect)}.request(nil)
 }
 
 func articleFetcher(lookup resolver, connect connector, origin string) fetcher {
@@ -179,10 +179,10 @@ func articleFetcher(lookup resolver, connect connector, origin string) fetcher {
 	if app != nil {
 		appHost = strings.TrimSuffix(strings.ToLower(app.Hostname()), ".")
 	}
-	return pinnedFetcher(lookup, connect, true, appHost)
+	return pinnedFetcher(newFeedTransport(lookup, connect), true, appHost, nil)
 }
 
-func pinnedFetcher(lookup resolver, connect connector, articleHTML bool, appHost string) fetcher {
+func pinnedFetcher(transport http.RoundTripper, articleHTML bool, appHost string, credentials *feedCredentials) fetcher {
 	validate := func(raw string) (*url.URL, error) {
 		u, err := feedURL(raw)
 		if err == nil && articleHTML && u.Hostname() == appHost {
@@ -192,6 +192,9 @@ func pinnedFetcher(lookup resolver, connect connector, articleHTML bool, appHost
 	}
 	setHeaders := func(req *http.Request) {
 		req.Header.Set("User-Agent", "Dripfeed/1.0")
+		if credentials != nil {
+			req.SetBasicAuth(credentials.username, credentials.password)
+		}
 		if articleHTML {
 			req.Header.Set("Accept", "text/html")
 			req.Header.Set("Accept-Encoding", "identity")
@@ -203,15 +206,6 @@ func pinnedFetcher(lookup resolver, connect connector, articleHTML bool, appHost
 	if articleHTML {
 		timeout, maxBody = 5*time.Second, maxPageHTML
 	}
-	transport := &http.Transport{
-		// No Proxy, cookie jar, ambient credentials, HTTP auth, or TLS overrides.
-		DialContext:            publicDial(lookup, connect),
-		DisableKeepAlives:      true, // Re-resolve and validate each redirect, including same-host ones.
-		DisableCompression:     true,
-		TLSHandshakeTimeout:    4 * time.Second,
-		ResponseHeaderTimeout:  6 * time.Second,
-		MaxResponseHeaderBytes: 32 << 10,
-	}
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   timeout,
@@ -222,6 +216,9 @@ func pinnedFetcher(lookup resolver, connect connector, articleHTML bool, appHost
 			u, err := validate(req.URL.String())
 			if err != nil {
 				return err
+			}
+			if credentials != nil && (u.Scheme != "https" || u.Host != via[0].URL.Host) {
+				return errors.New("private feed redirected outside its HTTPS origin")
 			}
 			if via[len(via)-1].URL.Scheme == "https" && u.Scheme != "https" {
 				return errors.New("feed redirected from HTTPS to HTTP")
@@ -239,15 +236,18 @@ func pinnedFetcher(lookup resolver, connect connector, articleHTML bool, appHost
 		if err != nil {
 			return fetched{}, err
 		}
+		if credentials != nil && u.Scheme != "https" {
+			return fetched{}, errors.New("feed credentials require an HTTPS URL")
+		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 		if err != nil {
 			return fetched{}, errors.New("invalid feed request")
 		}
 		setHeaders(req)
-		if !articleHTML && previous.ETag != "" {
+		if !articleHTML && credentials == nil && previous.ETag != "" {
 			req.Header.Set("If-None-Match", previous.ETag)
 		}
-		if !articleHTML && previous.LastModified != "" {
+		if !articleHTML && credentials == nil && previous.LastModified != "" {
 			req.Header.Set("If-Modified-Since", previous.LastModified)
 		}
 		resp, err := client.Do(req)
@@ -256,7 +256,7 @@ func pinnedFetcher(lookup resolver, connect connector, articleHTML bool, appHost
 		}
 		defer resp.Body.Close()
 		result := fetched{URL: resp.Request.URL}
-		if !articleHTML && resp.Request.Response == nil {
+		if !articleHTML && credentials == nil && resp.Request.Response == nil {
 			result.Validators = validators{ETag: shortHeader(resp.Header.Get("ETag")), LastModified: shortHeader(resp.Header.Get("Last-Modified"))}
 			if resp.StatusCode == http.StatusNotModified && previous != (validators{}) {
 				result.NotModified = true
@@ -270,6 +270,9 @@ func pinnedFetcher(lookup resolver, connect connector, articleHTML bool, appHost
 			}
 		}
 		if resp.StatusCode != http.StatusOK {
+			if credentials != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+				return fetched{}, errFeedAuthRejected
+			}
 			return fetched{}, fmt.Errorf("feed returned HTTP %d", resp.StatusCode)
 		}
 		if enc := resp.Header.Values("Content-Encoding"); len(enc) > 0 && (len(enc) != 1 || !strings.EqualFold(enc[0], "identity")) {
@@ -294,6 +297,32 @@ func pinnedFetcher(lookup resolver, connect connector, articleHTML bool, appHost
 		}
 		return result, nil
 	}
+}
+
+func newFeedTransport(lookup resolver, connect connector) *http.Transport {
+	return &http.Transport{
+		// No proxy, cookie jar, ambient credentials, or TLS overrides.
+		DialContext:            publicDial(lookup, connect),
+		DisableKeepAlives:      true, // Re-resolve and validate each hop, including redirects to the same host.
+		DisableCompression:     true,
+		TLSHandshakeTimeout:    4 * time.Second,
+		ResponseHeaderTimeout:  6 * time.Second,
+		MaxResponseHeaderBytes: 32 << 10,
+	}
+}
+
+// The private entry point is used only for subscription polling.
+type rssFetcher struct{ transport http.RoundTripper }
+
+func (f rssFetcher) private(ctx context.Context, raw string, credentials feedCredentials) (fetched, error) {
+	if !credentials.valid() {
+		return fetched{}, errFeedCredentials
+	}
+	return f.request(&credentials)(ctx, raw, validators{})
+}
+
+func (f rssFetcher) request(credentials *feedCredentials) fetcher {
+	return pinnedFetcher(f.transport, false, "", credentials)
 }
 
 func shortHeader(s string) string {

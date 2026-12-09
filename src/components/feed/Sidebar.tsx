@@ -60,7 +60,9 @@ export function Sidebar({
     }
   })
 
-  const [addRequest, setAddRequest] = useState<{ folderId: number } | null>(null)
+  const [addRequest, setAddRequest] = useState<{ id: number; folderId: number } | null>(null)
+  const addSequence = useRef(0)
+  const closeAdd = () => setAddRequest((current) => (current === addRequest ? null : current))
   const [settingsRequest, setSettingsRequest] = useState<{ feedId: number } | null>(null)
   const settingsFeed = settingsRequest && feeds.get(settingsRequest.feedId)
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -178,7 +180,7 @@ export function Sidebar({
             selectedFeedId={view.kind === 'feed' ? view.id : null}
             collapsed={collapsed.has(folder.id)}
             onSelectFolder={() => onSelect({ kind: 'folder', id: folder.id })}
-            onAddFeed={() => setAddRequest({ folderId: folder.id })}
+            onAddFeed={() => setAddRequest({ id: ++addSequence.current, folderId: folder.id })}
             onSelectFeed={(id) => onSelect({ kind: 'feed', id })}
             onToggle={toggle}
             menu={menu}
@@ -218,14 +220,12 @@ export function Sidebar({
       )}
       {addRequest !== null && (
         <AddModal
+          key={addRequest.id}
           folders={folders}
           mutate={mutate}
           initialFolderId={addRequest.folderId}
-          onClose={() => setAddRequest(null)}
-          onCreated={() => {
-            // A dismissed request may complete after a new form has opened.
-            setAddRequest((current) => (current === addRequest ? null : current))
-          }}
+          onClose={closeAdd}
+          onCreated={closeAdd}
         />
       )}
     </nav>

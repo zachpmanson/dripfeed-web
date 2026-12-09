@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/cipher"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -150,6 +151,14 @@ CREATE TABLE article_fulltext (
 PRAGMA user_version = 3;
 `
 
+const feedAuthMigration = `
+CREATE TABLE feed_credentials (
+ feed_id INTEGER PRIMARY KEY REFERENCES feeds(id) ON DELETE CASCADE,
+ sealed BLOB NOT NULL
+);
+PRAGMA user_version = 4;
+`
+
 func openDB(path string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -186,9 +195,14 @@ func openDB(path string) (*sql.DB, error) {
 			}
 			fallthrough
 		case 2:
-			_, err := tx.Exec(fulltextMigration)
-			return err
+			if _, err := tx.Exec(fulltextMigration); err != nil {
+				return err
+			}
+			fallthrough
 		case 3:
+			_, err := tx.Exec(feedAuthMigration)
+			return err
+		case 4:
 			return nil
 		default:
 			return fmt.Errorf("unsupported database version %d", version)
@@ -352,10 +366,44 @@ type feedEdit struct {
 	FolderID        *int64
 	SetFolder       bool
 	FullTextEnabled *bool
+	// Create only.
+	credentials *feedCredentials
+	feedKey     cipher.AEAD
+}
+
+func verifyFeedKey(ctx context.Context, tx *sql.Tx, key cipher.AEAD) error {
+	if key == nil {
+		return errFeedKeyUnavailable
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT f.id,f.url,c.sealed FROM feed_credentials c JOIN feeds f ON f.id=c.feed_id`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var url string
+		var sealed []byte
+		if err := rows.Scan(&id, &url, &sealed); err != nil {
+			return err
+		}
+		if _, err := openFeedCredentials(key, id, url, sealed); err != nil {
+			return errFeedKeyUnavailable
+		}
+	}
+	return rows.Err()
 }
 
 func saveFeed(ctx context.Context, db *sql.DB, id int64, edit feedEdit) (f feed, err error) {
 	err = transact(ctx, db, func(tx *sql.Tx) error {
+		protectedCreate := id == 0 && edit.credentials != nil
+		if protectedCreate {
+			// Verify the bounded catalog in the same transaction as the write;
+			// never mix keys, and don't gate public operations on the key.
+			if err := verifyFeedKey(ctx, tx, edit.feedKey); err != nil {
+				return err
+			}
+		}
 		if edit.FolderID != nil {
 			var exists bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM folders WHERE id=?)`, edit.FolderID).Scan(&exists); err != nil {
@@ -384,6 +432,12 @@ full_text_enabled=coalesce(?,full_text_enabled) WHERE id=? RETURNING `+feedCols,
 		}
 		if err != nil {
 			return err
+		}
+		if protectedCreate {
+			sealed := edit.credentials.seal(edit.feedKey, f.ID, f.URL)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO feed_credentials(feed_id,sealed) VALUES(?,?)`, f.ID, sealed); err != nil {
+				return err
+			}
 		}
 		return f.log(ctx, tx)
 	})

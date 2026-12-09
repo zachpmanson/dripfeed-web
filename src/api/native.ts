@@ -84,8 +84,13 @@ export function fetchHistory(scope: HistoryScope, before: number | undefined) {
 
 export const updateArticle = (id: number, flags: { read?: boolean; starred?: boolean }) =>
   request<ArticleRecord>(`/articles/${id}`, 'PATCH', flags)
-export const createFeed = (url: string, folderId: number | null) =>
-  request<FeedRecord>('/feeds', 'POST', { url, folder_id: folderId })
+export interface FeedCredentials {
+  username: string
+  password: string
+}
+
+export const createFeed = (url: string, folderId: number | null, credentials?: FeedCredentials) =>
+  request<FeedRecord>('/feeds', 'POST', { url, folder_id: folderId, credentials })
 export const renameFeed = (id: number, title: string) =>
   request<FeedRecord>(`/feeds/${id}`, 'PATCH', { title })
 export const moveFeed = (id: number, folderId: number | null) =>

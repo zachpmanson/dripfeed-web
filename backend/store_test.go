@@ -7,6 +7,35 @@ import (
 	"testing"
 )
 
+func TestProtectedFeedMigrationFromFulltextPreview(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v3.sqlite")
+	old, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	if _, err := old.Exec(schema + unreadTotalsMigration + fulltextMigration + `
+INSERT INTO feeds(url,full_text_enabled) VALUES ('https://old.invalid/rss',1);
+INSERT INTO articles(feed_id,item_key,title,url,content) VALUES (1,'unread','Unread','','old body');
+INSERT INTO article_fulltext(article_id,html,base_url) VALUES (1,'<p>Kept</p>','https://old.invalid/story');
+`); err != nil {
+		t.Fatal(err)
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db := dbForTest(t, path)
+	ctx := context.Background()
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM feed_credentials`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("credential table not empty and usable: %d, %v", count, err)
+	}
+	service := fulltextService{db: db}
+	if text, err := service.get(ctx, 1); err != nil || text.HTML != "<p>Kept</p>" {
+		t.Fatalf("v3 upgrade lost the fulltext: %+v, %v", text, err)
+	}
+}
+
 func TestFulltextMigrationFromUnreadPreview(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "v2.sqlite")
 	old, err := sql.Open("sqlite", path)
@@ -66,8 +95,8 @@ CREATE TRIGGER articles_unread_insert AFTER INSERT ON articles BEGIN SELECT 1; E
 	}
 
 	db := dbForTest(t, path) // succeeds only if the earlier ALTER was rolled back
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 3 {
-		t.Fatalf("v3 not recorded: %d, %v", version, err)
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 4 {
+		t.Fatalf("v4 not recorded: %d, %v", version, err)
 	}
 	if snap, err := bootstrap(ctx, db, 0); err != nil || snap.Cursor != 12 || len(snap.Feeds) != 2 ||
 		len(snap.Articles) != 0 || len(snap.UnreadCounts) != 1 || snap.UnreadCounts[1] != 1 {

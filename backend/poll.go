@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -33,9 +34,11 @@ type pendingFeed struct {
 }
 
 type poller struct {
-	db    *sql.DB
-	fetch fetcher
-	now   func() time.Time
+	db           *sql.DB
+	fetch        fetcher
+	fetchPrivate func(context.Context, string, feedCredentials) (fetched, error)
+	feedKey      cipher.AEAD
+	now          func() time.Time
 }
 
 func (p poller) run(ctx context.Context) {
@@ -58,15 +61,25 @@ func (p poller) once(ctx context.Context) error {
 	// one loop polls at most one feed at a time, in due-time order.
 	for range pollBatch {
 		var f pendingFeed
-		err := p.db.QueryRowContext(ctx, `SELECT id,url,etag,last_modified FROM feeds WHERE next_poll<=? ORDER BY next_poll,id LIMIT 1`, p.now().Unix()).
-			Scan(&f.ID, &f.URL, &f.ETag, &f.LastModified)
+		var isPrivate bool
+		var sealed []byte
+		err := p.db.QueryRowContext(ctx, `SELECT f.id,f.url,f.etag,f.last_modified,c.feed_id IS NOT NULL,c.sealed
+FROM feeds f LEFT JOIN feed_credentials c ON c.feed_id=f.id
+WHERE f.next_poll<=? ORDER BY f.next_poll,f.id LIMIT 1`, p.now().Unix()).
+			Scan(&f.ID, &f.URL, &f.ETag, &f.LastModified, &isPrivate, &sealed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		response, fetchErr := p.fetch(ctx, f.URL, f.validators)
+		var response fetched
+		var fetchErr error
+		if isPrivate {
+			response, fetchErr = p.pollPrivate(ctx, f, sealed)
+		} else {
+			response, fetchErr = p.fetch(ctx, f.URL, f.validators)
+		}
 		var parsed *gofeed.Feed
 		if fetchErr == nil && !response.NotModified {
 			parsed, fetchErr = parseFeed(response.Body)
@@ -79,6 +92,29 @@ func (p poller) once(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (p poller) pollPrivate(ctx context.Context, f pendingFeed, sealed []byte) (fetched, error) {
+	credentials, err := openFeedCredentials(p.feedKey, f.ID, f.URL, sealed)
+	if err != nil || p.fetchPrivate == nil {
+		return fetched{}, errFeedKeyUnavailable
+	}
+	response, err := p.fetchPrivate(ctx, f.URL, credentials)
+	if errors.Is(err, errFeedAuthRejected) {
+		return fetched{}, errFeedAuthRejected
+	}
+	if err != nil {
+		return fetched{}, errors.New("private feed request failed")
+	}
+	response.Validators = validators{}
+	if response.URL != nil {
+		// A fragment-only article link would otherwise inherit the upstream
+		// query, which may carry a token added by an authenticated redirect.
+		base := *response.URL
+		base.RawQuery, base.ForceQuery = "", false
+		response.URL = &base
+	}
+	return response, nil
 }
 
 func parseFeed(body []byte) (*gofeed.Feed, error) {

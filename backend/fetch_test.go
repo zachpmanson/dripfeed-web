@@ -3,8 +3,14 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/netip"
@@ -58,6 +64,11 @@ func TestPublicIPPolicy(t *testing.T) {
 // synthetic DNS addresses and must pass checked IP literals to the connector.
 func pipeHTTP(t *testing.T, reply func(string, *http.Request) string) connector {
 	t.Helper()
+	return pipeHTTPWithTLS(t, nil, reply)
+}
+
+func pipeHTTPWithTLS(t *testing.T, config *tls.Config, reply func(string, *http.Request) string) connector {
+	t.Helper()
 	var wg sync.WaitGroup
 	t.Cleanup(wg.Wait)
 	return func(_ context.Context, _, address string) (net.Conn, error) {
@@ -65,12 +76,16 @@ func pipeHTTP(t *testing.T, reply func(string, *http.Request) string) connector 
 		wg.Go(func() {
 			defer server.Close()
 			_ = server.SetDeadline(time.Now().Add(2 * time.Second))
-			r, err := http.ReadRequest(bufio.NewReader(server))
+			conn := server
+			if config != nil {
+				conn = tls.Server(server, config)
+			}
+			r, err := http.ReadRequest(bufio.NewReader(conn))
 			if err != nil {
 				return
 			}
 			defer r.Body.Close()
-			_, _ = io.WriteString(server, reply(address, r))
+			_, _ = io.WriteString(conn, reply(address, r))
 		})
 		return client, nil
 	}
@@ -252,5 +267,119 @@ func TestParseFeedRejectsUnsupportedXML(t *testing.T) {
 		if _, err := parseFeed([]byte(body)); err == nil {
 			t.Errorf("accepted malformed or unsupported input (first bytes %.50s)", body)
 		}
+	}
+}
+
+func TestPrivateFeedTLSAndRedirectScope(t *testing.T) {
+	const host = "news.example.org"
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), DNSNames: []string{host, "other.example.org"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, cert, cert, pub, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(trusted)
+	serveTLS := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: priv}}}
+	for _, tc := range []struct {
+		name, start, location                   string
+		wantDNS, wantHTTP                       int32
+		wantOK, authRejected, untrusted, rebind bool
+	}{
+		{name: "relative path", start: "/start", location: "../rss?edition=2", wantDNS: 2, wantHTTP: 2, wantOK: true},
+		{name: "normalized same origin", start: "/start", location: "https://NEWS.EXAMPLE.ORG.:443/rss?edition=2", wantDNS: 2, wantHTTP: 2, wantOK: true},
+		{name: "foreign host", start: "/start", location: "https://other.example.org/rss", wantDNS: 1, wantHTTP: 1},
+		{name: "subdomain", start: "/start", location: "https://sub.news.example.org/rss", wantDNS: 1, wantHTTP: 1},
+		{name: "nonstandard port", start: "/start", location: "https://news.example.org:8443/rss", wantDNS: 1, wantHTTP: 1},
+		{name: "downgrade", start: "/start", location: "http://news.example.org/rss", wantDNS: 1, wantHTTP: 1},
+		{name: "redirect with userinfo", start: "/start", location: "https://other:pair@news.example.org/rss", wantDNS: 1, wantHTTP: 1},
+		{name: "rebinding rechecked", start: "/start", location: "/rss", wantDNS: 2, wantHTTP: 1, rebind: true},
+		{name: "untrusted TLS", start: "/start", wantDNS: 1, untrusted: true},
+		{name: "wrong TLS hostname", start: "/start", wantDNS: 1},
+		{name: "private rejected", start: "/challenge", wantDNS: 1, wantHTTP: 1, authRejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dns, requests atomic.Int32
+			const address = "8.8.8.8:443" // Synthetic DNS only; the connector uses net.Pipe.
+			lookup := func(_ context.Context, network, hostname string) ([]netip.Addr, error) {
+				n := dns.Add(1)
+				if network != "ip" || (hostname != host+"." && hostname != "wrong.example.org.") {
+					t.Errorf("unexpected lookup: %s %s", network, hostname)
+				}
+				if tc.rebind && n > 1 {
+					return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+				}
+				return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+			}
+			connect := pipeHTTPWithTLS(t, serveTLS, func(to string, r *http.Request) string {
+				requests.Add(1)
+				if to != address || r.Host != host {
+					t.Error("request was not pinned to expected address/host")
+				}
+				for _, h := range []string{"Referer", "Cookie", "Proxy-Authorization", "If-None-Match", "If-Modified-Since"} {
+					if r.Header.Get(h) != "" {
+						t.Errorf("unexpected outbound header: %s", h)
+					}
+				}
+				if r.URL.Path == "/article" {
+					if r.Header.Get("Authorization") != "" {
+						t.Error("public fetch reused private authorization")
+					}
+					return "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody"
+				}
+				user, pass, ok := r.BasicAuth()
+				if !ok || user != testFeedUser || pass != "" {
+					t.Error("expected explicit feed Basic with empty password")
+				}
+				switch r.RequestURI {
+				case "/a/start?no-referrer=initial":
+					return "HTTP/1.1 302 Found\r\nLocation: " + tc.location + "\r\nSet-Cookie: private=ignored\r\nContent-Length: 0\r\n\r\n"
+				case "/rss?edition=2":
+					return "HTTP/1.1 200 OK\r\nETag: " + testFeedUser + "\r\nContent-Length: 4\r\n\r\nfeed"
+				case "/a/challenge?no-referrer=initial":
+					return "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"" + testFeedUser + "\"\r\n\r\n" + testFeedUser
+				default:
+					t.Error("unexpected request path")
+					return ""
+				}
+			})
+			transport := newFeedTransport(lookup, connect)
+			if !tc.untrusted {
+				transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+			}
+			f := rssFetcher{transport}
+			startHost := host
+			if tc.name == "wrong TLS hostname" {
+				startHost = "wrong.example.org"
+			}
+			creds := feedCredentials{username: testFeedUser}
+			if _, err := f.private(context.Background(), "http://"+host+"/rss", creds); err == nil {
+				t.Fatal("private HTTP fetch accepted")
+			}
+			got, err := f.private(context.Background(), "https://"+startHost+"/a"+tc.start+"?no-referrer=initial", creds)
+			if tc.wantOK {
+				if err != nil || string(got.Body) != "feed" || got.URL.RequestURI() != "/rss?edition=2" || got.Validators != (validators{}) {
+					t.Fatal("expected same-origin feed body without retained validators")
+				}
+			} else if err == nil || len(got.Body) != 0 || strings.Contains(err.Error(), testFeedUser) || errors.Is(err, errFeedAuthRejected) != tc.authRejected {
+				t.Fatal("expected fixed error and no body")
+			}
+			if dns.Load() != tc.wantDNS || requests.Load() != tc.wantHTTP {
+				t.Fatalf("got %d DNS queries and %d HTTP requests", dns.Load(), requests.Load())
+			}
+			if tc.wantOK {
+				if _, err := f.request(nil)(context.Background(), "https://"+host+"/article", validators{}); err != nil {
+					t.Fatal("public fetch on shared transport failed")
+				}
+			}
+		})
 	}
 }

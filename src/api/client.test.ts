@@ -21,6 +21,24 @@ it('uses the fixed same-origin API and never builds an Authorization header', as
   expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json')
 })
 
+it('serializes feed credentials only in the create body without changing browser auth', async () => {
+  const fake = vi.fn<typeof fetch>().mockImplementation(async () => new Response('{}'))
+  vi.stubGlobal('fetch', fake)
+  const { createFeed } = await import('./native')
+  const url = 'https://feed.example.org/rss'
+  await createFeed(url, null)
+  await createFeed(url, 3, { username: ' feed-fixture ', password: '' })
+  expect(fake.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+    { url, folder_id: null },
+    { url, folder_id: 3, credentials: { username: ' feed-fixture ', password: '' } },
+  ])
+  for (const [path, init] of fake.mock.calls) {
+    expect(path).toBe('/api/v1/feeds')
+    expect(init).toMatchObject({ method: 'POST', credentials: 'same-origin', cache: 'no-store' })
+    expect(new Headers(init?.headers).has('Authorization')).toBe(false)
+  }
+})
+
 it('treats Caddy 401 differently from API conflict and stops API retries until reload', async () => {
   const fake = vi
     .fn<typeof fetch>()

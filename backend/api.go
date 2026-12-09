@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -25,11 +26,11 @@ func (e invalid) Error() string { return string(e) }
 
 type endpoint func(http.ResponseWriter, *http.Request) (any, error)
 
-func newAPI(db *sql.DB, origin string) http.Handler {
-	return apiWithFulltext(db, origin, articleFetcher(net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext, origin))
+func newAPI(db *sql.DB, origin string, feedKey cipher.AEAD) http.Handler {
+	return apiWithFulltext(db, origin, feedKey, articleFetcher(net.DefaultResolver.LookupNetIP, (&net.Dialer{}).DialContext, origin))
 }
 
-func apiWithFulltext(db *sql.DB, origin string, fetchHTML fetcher) http.Handler {
+func apiWithFulltext(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML fetcher) http.Handler {
 	fulltext := fulltextService{db: db, fetch: fetchHTML, active: make(map[int64]bool)}
 	mux := http.NewServeMux()
 	register := func(pattern string, status int, handle endpoint) {
@@ -47,6 +48,8 @@ func apiWithFulltext(db *sql.DB, origin string, fetchHTML fetcher) http.Handler 
 					problem(w, http.StatusServiceUnavailable, errFulltextBusy.Error())
 				case errors.Is(err, errFulltextUnavailable):
 					problem(w, http.StatusUnprocessableEntity, errFulltextUnavailable.Error())
+				case errors.Is(err, errFeedKeyUnavailable):
+					problem(w, http.StatusServiceUnavailable, "private feeds are unavailable: service key not configured or unusable")
 				case errors.Is(err, errNotFound):
 					problem(w, http.StatusNotFound, "not found")
 				default:
@@ -94,8 +97,13 @@ func apiWithFulltext(db *sql.DB, origin string, fetchHTML fetcher) http.Handler 
 		}
 		var edit feedEdit
 		fields := map[string]any{"title": &edit.Title, "folder_id": &edit.FolderID, "full_text_enabled": &edit.FullTextEnabled}
+		var credentials feedCredentials
 		if id == 0 {
+			if r.URL.RawQuery != "" {
+				return nil, invalid("feed creation does not accept query parameters")
+			}
 			fields["url"] = &edit.URL
+			fields["credentials"] = &credentials
 		}
 		keys, err := readObject(w, r, fields)
 		if err != nil {
@@ -113,6 +121,13 @@ func apiWithFulltext(db *sql.DB, origin string, fetchHTML fetcher) http.Handler 
 				return nil, invalid(err.Error())
 			}
 			edit.URL = u.String()
+			if keys["credentials"] {
+				if u.Scheme != "https" {
+					return nil, invalid("feed credentials require an HTTPS URL")
+				}
+				edit.credentials = &credentials
+				edit.feedKey = feedKey
+			}
 		}
 		edit.SetFolder = keys["folder_id"]
 		return saveFeed(r.Context(), db, id, edit)
@@ -274,6 +289,10 @@ func readObject(w http.ResponseWriter, r *http.Request, fields map[string]any) (
 	if err != nil || !utf8.Valid(data) {
 		return nil, invalid("expected a UTF-8 JSON body of at most 8 KiB")
 	}
+	return decodeObject(data, fields)
+}
+
+func decodeObject(data []byte, fields map[string]any) (map[string]bool, error) {
 	d := json.NewDecoder(bytes.NewReader(data))
 	if t, err := d.Token(); err != nil || t != json.Delim('{') {
 		return nil, invalid("expected a JSON object")
