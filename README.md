@@ -99,8 +99,8 @@ unread totals. Older bundles do not replay bulk reads and are not supported.
   server-side image fetcher. Missing and unsupported icons use the RSS glyph.
 - Read/unread and star/unstar update this tab immediately. If a write fails,
   only that change is rolled back. If the write succeeds but sync is interrupted,
-  the tab keeps showing the change until it can catch up. Only the server's
-  change log updates the browser's persisted article flags and unread totals.
+  the tab keeps showing the change until it can catch up. Sidebar unread totals
+  wait for a complete server sync; only server changes update persisted flags.
   **Mark all as read** still waits for sync and marks a feed's entire stored
   history read without fetching older entries or changing stars. Manual Refresh
   and background sync check for remote updates, but do not force a feed poll.

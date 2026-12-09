@@ -51,10 +51,7 @@ export interface ReaderActions {
 }
 
 export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
-  const [{ snapshot, complete }, setSnapshots] = useState<{
-    snapshot: ReaderSnapshot
-    complete?: ReaderSnapshot
-  }>({ snapshot: empty })
+  const [snapshot, setSnapshot] = useState<ReaderSnapshot>(empty)
   const admitted = useRef(empty)
   const [pendingFlags, setPendingFlags] = useState<PendingFlag[]>([])
   const flags = useRef<PendingFlag[]>([])
@@ -121,14 +118,7 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
         const remaining = flags.current.filter((entry) => awaitingSnapshot(entry, next.cursor))
         if (remaining.length !== flags.current.length) replaceFlags(remaining)
       }
-      setSnapshots((previous) => ({
-        snapshot: next,
-        complete: !next.partial
-          ? next
-          : next.epoch === previous.complete?.epoch
-            ? previous.complete
-            : undefined,
-      }))
+      setSnapshot(next)
     },
     [forgetFlags, replaceFlags],
   )
@@ -455,20 +445,20 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
     }
   }, [canPage, canRequest, owner, replaceFlags, report, syncNow])
 
-  const projected = useMemo(
+  const items = useMemo(
     () =>
       mode === 'online' && !authFailure
-        ? projectArticleFlags(snapshot, pendingFlags, complete)
-        : snapshot,
-    [authFailure, mode, pendingFlags, snapshot, complete],
+        ? projectArticleFlags(snapshot, pendingFlags)
+        : snapshot.items,
+    [authFailure, mode, pendingFlags, snapshot],
   )
   return {
     ready: owner !== undefined && (mode === 'online' || mode === 'offline'),
     offline: mode === 'offline',
     epoch: owner,
     resetCount,
-    pool: projected.items,
-    feeds: new Map(projected.feeds.map((feed) => [feed.id, feed])),
+    pool: items,
+    feeds: new Map(snapshot.feeds.map((feed) => [feed.id, feed])),
     folders: snapshot.folders,
     ...historyPaging,
     // Sync/write errors and paging errors have separate lifetimes.

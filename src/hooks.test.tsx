@@ -292,7 +292,7 @@ it('rolls back only the failed latest field over an earlier commit and a pending
     first = readAs(false)
     await setRead.started
   })
-  expect(flags()).toEqual([false, false, 11])
+  expect(flags()).toEqual([false, false, 12])
   expect(await db.dbGetReaderSnapshot()).toMatchObject({
     items: [{ unread: true, starred: false }],
     feeds: [{ unreadCount: 12 }],
@@ -310,7 +310,7 @@ it('rolls back only the failed latest field over an earlier commit and a pending
     await first
     await setUnread.started
   })
-  expect(flags()).toEqual([true, true, 12])
+  expect(flags()).toEqual([true, true, 11])
   await act(async () => {
     setUnread.release(Response.json({ error: 'Could not mark unread' }, { status: 503 }))
     await second
@@ -362,17 +362,17 @@ it('keeps a confirmed read visible through repeated 503s and publishes detail an
     items: [{ unread: false }],
     feeds: [{ unreadCount: 12 }],
   })
-  expect(flags()).toEqual([false, false, 11])
+  expect(flags()).toEqual([false, false, 12])
   await act(async () => {
     tail.release(Response.json({}, { status: 503 }))
     await write
   })
-  expect(flags()).toEqual([false, false, 11])
+  expect(flags()).toEqual([false, false, 12])
   expect(reader().error).toBeTruthy()
 
   await act(async () => expect(await reader().actions.syncNow()).toBe(false))
   expect(reader()).toMatchObject({ ready: true, offline: false, error: 'Still unavailable' })
-  expect(flags()).toEqual([false, false, 11])
+  expect(flags()).toEqual([false, false, 12])
 
   const owner = reader().epoch!
   await act(async () => reader().actions.openArticle(row.id))
@@ -380,7 +380,7 @@ it('keeps a confirmed read visible through repeated 503s and publishes detail an
     await act(async () => {})
     expect(reader().pool[0]).toMatchObject({ body: '<p>Loaded body</p>', contentLoaded: true })
   })
-  expect(flags()).toEqual([false, false, 11])
+  expect(flags()).toEqual([false, false, 12])
   const scope = historyScope({ kind: 'all' }, 'all')
   await act(async () => loadHistory(owner, scope))
   await vi.waitFor(async () => {
@@ -389,7 +389,7 @@ it('keeps a confirmed read visible through repeated 503s and publishes detail an
   })
   expect(await db.dbHistoryState(scope.key)).toMatchObject({ before: null })
   expect(await db.dbCheckpoint()).toMatchObject({ cursor: 5, partial: true })
-  expect(flags()).toEqual([false, false, 11])
+  expect(flags()).toEqual([false, false, 12])
 
   let sync!: Promise<boolean>
   await act(async () => {
@@ -444,7 +444,7 @@ it('does not retain a confirmed overlay on 503 if another tab fenced the mirror 
   )
   const { reader, db, flags, readAs } = await flagsReader()
   await act(async () => readAs(false))
-  expect(flags()).toEqual([false, false, 11])
+  expect(flags()).toEqual([false, false, 12])
   await act(async () => {
     const syncing = reader().actions.syncNow()
     await retry.started
@@ -479,7 +479,7 @@ it.each(['offline', 'auth', 'restore'] as const)(
       queued = star()
       await setRead.started
     })
-    expect(flags()).toEqual([false, true, 11])
+    expect(flags()).toEqual([false, true, 12])
     await act(async () => {
       if (boundary === 'restore') {
         // Simulate a different tab fencing and replacing the mirror while the
