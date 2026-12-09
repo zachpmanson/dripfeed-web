@@ -159,11 +159,18 @@ it('shares the real API sign-in gate for playback', async () => {
 it('aborts a stalled playback body without publishing a partial Blob', async () => {
   const cancel = vi.fn()
   let started!: () => void
-  const reading = new Promise<void>((resolve) => { started = resolve })
+  const reading = new Promise<void>((resolve) => {
+    started = resolve
+  })
   const stream = new ReadableStream<Uint8Array>({ pull: started, cancel }, { highWaterMark: 0 })
-  vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockResolvedValue(new Response(stream, {
-    headers: { 'Content-Length': '9', 'Content-Type': 'audio/mpeg' },
-  })))
+  vi.stubGlobal(
+    'fetch',
+    vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(stream, {
+        headers: { 'Content-Length': '9', 'Content-Type': 'audio/mpeg' },
+      }),
+    ),
+  )
   const { requestPlayback } = await import('./client')
   const controller = new AbortController()
   const request = requestPlayback(32, controller.signal)

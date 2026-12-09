@@ -275,8 +275,7 @@ export async function loadArticlePlayback(
   signal: AbortSignal,
   canRequest: () => boolean,
 ) {
-  const online = () =>
-    canRequest() && !signal.aborted && !needsSignIn() && navigator.onLine
+  const online = () => canRequest() && !signal.aborted && !needsSignIn() && navigator.onLine
   const stillOwned = async () => {
     if (!online()) return false
     if (await dbOwnsAttachment(epoch, id, attachment)) return online()

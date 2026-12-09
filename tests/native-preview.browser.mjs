@@ -26,6 +26,8 @@ for (let offset = 0; offset < silence.length; offset += 417) {
   silence.set([0xff, 0xfb, 0x90, 0xc0], offset)
 }
 const playbackPath = '/api/v1/articles/65/playback'
+// Article 78 belongs to the second feed and survives the feed-deletion test.
+const authPlaybackPath = '/api/v1/articles/78/playback'
 const work = await mkdtemp(join(tmpdir(), 'dripfeed-native-'))
 let go, vite, browser
 try {
@@ -116,7 +118,9 @@ try {
     db.exec(
       `UPDATE articles SET attachment_url='https://feed.invalid/episode.mp3',
         content=content || '<video src="https://feed.invalid/raw" poster="https://feed.invalid/poster"><source src="https://feed.invalid/source"><track src="https://feed.invalid/track"></video>'
-        WHERE id=65; COMMIT;`,
+        WHERE id=65;
+        UPDATE articles SET attachment_url='https://feed.invalid/episode.mp3' WHERE id=78;
+        COMMIT;`,
     )
   } finally {
     db.close()
@@ -146,7 +150,7 @@ try {
             next()
           })
           server.middlewares.use((req, res, next) => {
-            if (req.url !== playbackPath || req.method !== 'POST') return next()
+            if (req.method !== 'POST' || ![playbackPath, authPlaybackPath].includes(req.url)) return next()
             playbackEvidence.push([
               req.headers.origin,
               req.headers['sec-fetch-site'],
@@ -154,7 +158,7 @@ try {
               req.headers['sec-fetch-dest'],
               req.headers.authorization,
             ])
-            if (!syntheticPlayback) return next()
+            if (!syntheticPlayback || req.url !== playbackPath) return next()
             req.resume()
             res.writeHead(200, {
               'Content-Type': 'audio/mpeg',
@@ -660,8 +664,8 @@ try {
   assert.equal(await authTab.evaluate(async (path) => (await fetch(path, {
     method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'manual',
     referrerPolicy: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}',
-  })).status, playbackPath), 422)
-  assert(authorized.includes(playbackPath))
+  })).status, authPlaybackPath), 422)
+  assert(authorized.includes(authPlaybackPath))
   assert.deepEqual(playbackEvidence.at(-1), [origin, 'same-origin', 'same-origin', 'empty', undefined])
 
   // An authenticated app session sends a separate, write-only RSS pair.

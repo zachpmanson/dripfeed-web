@@ -128,7 +128,8 @@ export async function requestPlayback(id: number, signal: AbortSignal): Promise<
     body: '{}',
     signal,
   })
-  const invalid = () => new ApiError('Expected complete media from the native API.', response.status)
+  const invalid = () =>
+    new ApiError('Expected complete media from the native API.', response.status)
   const mime = response.headers.get('Content-Type')
   const rawLength = response.headers.get('Content-Length') ?? ''
   const length = Number(rawLength)

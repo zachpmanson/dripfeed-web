@@ -215,35 +215,45 @@ it('cancels opt-in media on navigation and ignores a late result even if the fet
 it('only mounts trusted opt-in playback and disposes URLs on error, offline and ownership change', async () => {
   const attachment = 'https://example.com/fixture.mp3'
   let complete!: (blob: Blob) => void
-  const loadPlayback = vi.fn<(id: number, attachment: string, signal: AbortSignal) => Promise<Blob>>(
-    () => new Promise((resolve) => { complete = resolve }),
+  const loadPlayback = vi.fn<
+    (id: number, attachment: string, signal: AbortSignal) => Promise<Blob>
+  >(
+    () =>
+      new Promise((resolve) => {
+        complete = resolve
+      }),
   )
   const create = vi.fn().mockReturnValueOnce('blob:fixture-1').mockReturnValueOnce('blob:fixture-2')
   const revoke = vi.fn()
   // jsdom does not implement object URLs or native decoding.
-  vi.stubGlobal('URL', class extends URL {
-    static createObjectURL = create
-    static revokeObjectURL = revoke
-  })
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL = create
+      static revokeObjectURL = revoke
+    },
+  )
   const pause = vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {})
   const reset = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
   const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
   try {
     const select = (id: number, owner = 'first view', url = attachment, loaded = true) =>
-      act(async () => root.render(
-        <ItemView
-          item={{ ...item(id), contentLoaded: loaded, attachmentUrl: url }}
-          actions={actions}
-          loadPlayback={loadPlayback}
-          playbackOwner={owner}
-          feedTitle={() => 'Feed'}
-          articleCssMode="default"
-          articleCss=""
-          dimBoilerplate={false}
-          recentBodies={[]}
-          onFeedClick={() => {}}
-        />,
-      ))
+      act(async () =>
+        root.render(
+          <ItemView
+            item={{ ...item(id), contentLoaded: loaded, attachmentUrl: url }}
+            actions={actions}
+            loadPlayback={loadPlayback}
+            playbackOwner={owner}
+            feedTitle={() => 'Feed'}
+            articleCssMode="default"
+            articleCss=""
+            dimBoilerplate={false}
+            recentBodies={[]}
+            onFeedClick={() => {}}
+          />,
+        ),
+      )
     const button = (label: string) =>
       [...container.querySelectorAll('button')].find((el) => el.textContent === label)
     await select(1, 'first view', '')
@@ -264,7 +274,9 @@ it('only mounts trusted opt-in playback and disposes URLs on error, offline and 
     expect(container.querySelector('iframe')?.srcdoc).toBe(iframeSource)
     const fallback = container.querySelector('a[href="https://example.com/fixture.mp3"]')!
     expect(fallback.getAttribute('rel')).toBe('noopener noreferrer')
-    await act(async () => { audio.dispatchEvent(new Event('error')) })
+    await act(async () => {
+      audio.dispatchEvent(new Event('error'))
+    })
     expect(container.querySelector('audio')).toBeNull()
     expect(container.querySelector('[role="status"]')?.textContent).toMatch(/unavailable/)
     expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:fixture-1')
@@ -274,14 +286,18 @@ it('only mounts trusted opt-in playback and disposes URLs on error, offline and 
     expect(video.playsInline).toBe(true)
     expect(video.controls).toBe(true)
     online.mockReturnValue(false)
-    await act(async () => { window.dispatchEvent(new Event('offline')) })
+    await act(async () => {
+      window.dispatchEvent(new Event('offline'))
+    })
     expect(container.querySelector('video')).toBeNull()
     expect(button('Load player')).toBeUndefined()
     expect(revoke.mock.calls).toEqual([['blob:fixture-1'], ['blob:fixture-2']])
     expect(pause).toHaveBeenCalledTimes(2)
     expect(reset).toHaveBeenCalledTimes(2)
     online.mockReturnValue(true)
-    await act(async () => { window.dispatchEvent(new Event('online')) })
+    await act(async () => {
+      window.dispatchEvent(new Event('online'))
+    })
     await act(async () => button('Load player')!.click())
     const cancelled = loadPlayback.mock.calls[2][2]
     await select(1, 'second view')
