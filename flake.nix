@@ -13,6 +13,7 @@
         devShells.default = pkgs.mkShell {
           packages = [ pkgs.nodejs pkgs.pnpm pkgs.go ];
         };
+        packages.backend = pkgs.callPackage ./nix/backend.nix { };
         packages.default = pkgs.callPackage ./nix/package.nix {
           # The locked git rev of this flake + its commit date, so the built
           # bundle inlines a real sha/build-time instead of 'unknown' (the

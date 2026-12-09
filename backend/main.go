@@ -18,22 +18,47 @@ import (
 
 func main() {
 	address := flag.String("listen", "127.0.0.1:8787", "loopback IP and port")
+	systemdSocket := flag.Bool("systemd-socket", false, "use a single systemd-inherited Unix stream listener instead of -listen")
 	path := flag.String("db", "dripfeed.sqlite", "SQLite database file")
 	origin := flag.String("origin", "", "exact public browser origin, e.g. https://feeds.example.org; empty disables Origin-bearing writes")
 	feedKeyFile := flag.String("feed-key-file", "", "private file containing a raw 32-byte feed credential key")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *address, *path, *origin, *feedKeyFile); err != nil {
+	var err error
+	if *systemdSocket {
+		err = runSystemd(ctx, *path, *origin, *feedKeyFile)
+	} else {
+		err = run(ctx, *address, *path, *origin, *feedKeyFile)
+	}
+	if err != nil {
 		log.Print(err)
 		os.Exit(1)
 	}
 }
 
 func run(ctx context.Context, address, path, origin, feedKeyFile string) error {
-	addr, err := netip.ParseAddrPort(address)
-	if err != nil || !addr.Addr().IsLoopback() || addr.Addr().Zone() != "" {
-		return errors.New("-listen must be a loopback IP and port")
+	return runServer(ctx, address, path, origin, feedKeyFile, nil)
+}
+
+func runSystemd(ctx context.Context, path, origin, feedKeyFile string) error {
+	listener, err := systemdListener()
+	if err != nil {
+		return fmt.Errorf("-systemd-socket: %w", err)
+	}
+	return runServer(ctx, "", path, origin, feedKeyFile, listener)
+}
+
+func runServer(ctx context.Context, address, path, origin, feedKeyFile string, listener net.Listener) error {
+	var addr netip.AddrPort
+	if listener != nil {
+		defer listener.Close()
+	} else {
+		var err error
+		addr, err = netip.ParseAddrPort(address)
+		if err != nil || !addr.Addr().IsLoopback() || addr.Addr().Zone() != "" {
+			return errors.New("-listen must be a loopback IP and port")
+		}
 	}
 	if origin != "" {
 		u, err := url.Parse(origin)
@@ -46,11 +71,13 @@ func run(ctx context.Context, address, path, origin, feedKeyFile string) error {
 		return fmt.Errorf("open database: %w", err)
 	}
 	defer db.Close()
-	listener, err := net.Listen("tcp", addr.String())
-	if err != nil {
-		return err
+	if listener == nil {
+		listener, err = net.Listen("tcp", addr.String())
+		if err != nil {
+			return err
+		}
+		defer listener.Close()
 	}
-	defer listener.Close()
 	feedKey, keyErr := loadFeedKey(feedKeyFile)
 	if feedKeyFile != "" && keyErr != nil {
 		log.Print("feed credential key file is unusable; private feeds are disabled")
@@ -78,7 +105,11 @@ func run(ctx context.Context, address, path, origin, feedKeyFile string) error {
 	}()
 	serverDone := make(chan error, 1)
 	go func() { serverDone <- srv.Serve(listener) }()
-	log.Printf("Dripfeed listening at http://%s (no local authentication)", listener.Addr())
+	if addr.IsValid() {
+		log.Printf("Dripfeed listening at http://%s (no local authentication)", listener.Addr())
+	} else {
+		log.Printf("Dripfeed serving HTTP on inherited Unix socket %s (no backend authentication)", listener.Addr())
+	}
 	select {
 	case err := <-serverDone:
 		_ = srv.Close()

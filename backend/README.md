@@ -23,6 +23,14 @@ curl -H 'Content-Type: application/json' -d '{"url":"https://example.org/feed.xm
 curl http://127.0.0.1:8787/api/v1/bootstrap
 ```
 
+On Linux, `-systemd-socket` replaces `-listen` entirely. Run it from an
+`Accept=no` systemd socket unit passing one `ListenStream=` Unix listener on
+fd 3. If activation is missing or invalid, the backend exits without opening
+TCP or creating a socket. The socket unit owns the path and its permissions;
+for a private Caddy proxy, set `SocketMode=0600` and `SocketUser=` to Caddy's
+UID. The backend neither changes the permissions nor unlinks the path. Build
+with `nix build .#backend` (binary: `result/bin/dripfeed-backend`).
+
 ## HTTP API
 
 Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated integers; dates are UTC Unix seconds or `null`. Database writes are explicit (no toggles or GET mutations). Except for OPML import, `POST` and `PATCH` require a single JSON object (`Content-Type: application/json`, up to 8 KiB); unknown/duplicate fields are rejected. `DELETE` accepts no body. Success is `200`, `201` (create), or `204` (no content). Matched route errors use `{"error":"…"}` with `400`, `403`, `404`, `409`, `422`, `500`, or `503`. Unmatched paths and methods use plain-text `404`/`405`.
@@ -129,7 +137,7 @@ To rotate a publisher password, revoke the old pair upstream, then delete the su
 
 ## Caddy routing contract (future, not configured here)
 
-Serve this API on the **same HTTPS origin** as the web app. Protect the app and both `/api` and `/api/*` (all methods, **including reads**) with the existing Caddy Basic Auth using `creds.zach` as on the Stash vhost. Do not change `/apps/*`. Preserve the full request path, `Origin`, and `Sec-Fetch-*` headers when proxying to a separately agreed loopback port (`8787` is a local default, not a deployment decision). Caddy terminates TLS and must strip downstream `Authorization`, `Cookie`, and any proxy auth/identity headers before proxying (e.g. `header_up -Authorization`); do not log these. Do not cache, transform, or rewrite playback responses. Verify downstream deadlines and avoid buffering playback at the proxy. Set `-origin` to the exact serialized public origin, e.g. `https://feeds.example.org` without a trailing slash. There is no backend auth or CORS, so do not expose its listener or route around Basic Auth. Other local processes can access the loopback listener. If local workloads are not all trusted, use a permission-restricted Unix socket or equivalent isolation before going live.
+Serve this API on the **same HTTPS origin** as the web app. Protect the app and both `/api` and `/api/*` (all methods, **including reads**) with the existing Caddy Basic Auth using `creds.zach` as on the Stash vhost. Do not change `/apps/*`. Preserve the full request path, `Origin`, and `Sec-Fetch-*` headers when proxying to the permission-restricted Unix socket. Caddy terminates TLS and must strip downstream `Authorization`, `Cookie`, and any proxy auth/identity headers before proxying (e.g. `header_up -Authorization`); do not log these. Do not cache, transform, or rewrite playback responses. Verify downstream deadlines and avoid buffering playback at the proxy. Set `-origin` to the exact serialized public origin, e.g. `https://feeds.example.org` without a trailing slash. There is no backend auth or CORS, so do not expose its listener or route around Basic Auth. Other local processes can access the loopback listener. If local workloads are not all trusted, use a permission-restricted Unix socket or equivalent isolation before going live.
 
 ## Polling and limits
 
