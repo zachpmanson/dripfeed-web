@@ -61,14 +61,14 @@ it('renders only typed raster slots once, not publisher sources or input data UR
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lXcAAAAASUVORK5CYII='
   const rasters = articleRasterSources([{ mime: 'image/png', data }])
   const input = `<img src="https://fixture.invalid/remote" alt="No slot">
-    <img src="data:image/png;base64,${data}" data-dripfeed-image="0" alt="Generated">
+    <img src="data:image/png;base64,${data}" data-dripfeed-image="0" alt="Generated &quot;raster&quot;" title="Ignore this">
     <img srcset="https://fixture.invalid/large" data-dripfeed-image="0" alt="Duplicate">
     <img data-dripfeed-image="1" alt="Missing"><svg><image href="https://fixture.invalid/svg"></svg>`
   const inert = document.createElement('template')
   inert.innerHTML = sanitizeArticleHtml(input, base, rasters)
-  expect([...inert.content.querySelectorAll('img')].map((image) => [image.src, image.alt])).toEqual(
-    [[`data:image/png;base64,${data}`, 'Generated']],
-  )
+  expect(
+    [...inert.content.querySelectorAll('img')].map((image) => [image.src, image.alt, image.title]),
+  ).toEqual([[`data:image/png;base64,${data}`, 'Generated "raster"', 'Generated "raster"']])
   for (const text of ['No slot', 'Duplicate', 'Missing'])
     expect(inert.content.textContent).toContain(text)
   expect(inert.content.querySelector('svg, [srcset], [data-dripfeed-image]')).toBeNull()

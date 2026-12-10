@@ -102,6 +102,7 @@ export function sanitizeArticleHtml(html: string, base: string, rasters: string[
         if (src && !renderedSlots.has(slot)) {
           const image = result.content.ownerDocument.createElement('img')
           image.alt = (alt ?? '').slice(0, MAX_ARTICLE_URL_LENGTH)
+          if (image.alt.trim()) image.title = image.alt
           const cost = image.outerHTML.length + 7 // src="", excluding independently capped bytes
           if (cost <= budget) {
             budget -= cost

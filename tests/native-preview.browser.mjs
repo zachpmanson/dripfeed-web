@@ -349,6 +349,7 @@ try {
       }),
       [2, 1, 'data:image/png;base64'],
     )
+    assert.equal(await frame.getByRole('img', { name: alt }).getAttribute('title'), alt)
     await frame.getByText('Blocked raw image').waitFor()
     assert.equal(await frame.locator('img').count(), 1)
     assert.equal(
