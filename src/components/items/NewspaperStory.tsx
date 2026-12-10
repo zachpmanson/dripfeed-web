@@ -42,7 +42,7 @@ export default memo(function NewspaperStory({
     observeThumbnail &&
     item.hasThumbnail === true &&
     (role === 'lead' || role === 'feature' || role === 'image') ? (
-      <NewspaperThumbnail id={item.id} observe={observeThumbnail} />
+      <NewspaperThumbnail id={item.id} role={role} observe={observeThumbnail} />
     ) : null
   return (
     <li

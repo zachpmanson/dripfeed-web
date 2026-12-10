@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ObserveThumbnail } from './useNewspaperThumbnails'
+import type { NewspaperRole } from './newspaperPresentation'
 
 export default function NewspaperThumbnail({
   id,
+  role,
   observe,
 }: {
   id: number
+  role: NewspaperRole
   observe: ObserveThumbnail
 }) {
   const sentinel = useRef<HTMLDivElement>(null)
@@ -26,15 +29,19 @@ export default function NewspaperThumbnail({
   return (
     <div ref={sentinel} className="min-h-px">
       {src && (
-        <img
-          className="mt-3 aspect-video w-full max-w-64 rounded-sm object-cover"
-          alt=""
-          src={src}
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-          onError={() => setSrc('')}
-        />
+        <div
+          className={`my-5 overflow-hidden bg-app-bg ${role === 'image' ? 'aspect-[1.5]' : 'aspect-[2.28]'} ${role === 'lead' ? 'max-h-80' : ''}`}
+        >
+          <img
+            className="h-full w-full object-cover"
+            alt=""
+            src={src}
+            loading="lazy"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={() => setSrc('')}
+          />
+        </div>
       )}
     </div>
   )

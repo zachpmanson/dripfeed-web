@@ -622,6 +622,27 @@ try {
   await thumbnail.waitFor()
   await page.waitForFunction(() => document.querySelector('.newspaper-story img[src^="blob:"]')?.naturalWidth === 2)
   assert.deepEqual(thumbnailCalls, [`${origin}${thumbnailPath}`])
+  const thumbnailLayout = await thumbnail.evaluate((image) => {
+    const crop = image.parentElement
+    const story = image.closest('.newspaper-story')
+    const article = image.closest('article')
+    const excerpt = article?.querySelector('.newspaper-excerpt')
+    return {
+      fullWidth: Math.abs(image.getBoundingClientRect().width - article.getBoundingClientRect().width) < 1,
+      imageRole: story.classList.contains('newspaper-image'),
+      lead: story.classList.contains('newspaper-lead'),
+      ratio: Number.parseFloat(getComputedStyle(crop).aspectRatio),
+      maxHeight: getComputedStyle(crop).maxHeight,
+      covers: getComputedStyle(image).objectFit === 'cover',
+      beforeExcerpt: excerpt ? !!(image.compareDocumentPosition(excerpt) & Node.DOCUMENT_POSITION_FOLLOWING) : null,
+    }
+  })
+  assert.equal(thumbnailLayout.fullWidth, true)
+  assert.equal(thumbnailLayout.ratio, thumbnailLayout.imageRole ? 1.5 : 2.28)
+  assert.equal(thumbnailLayout.maxHeight, thumbnailLayout.lead ? '320px' : 'none')
+  assert.equal(thumbnailLayout.covers, true)
+  if (thumbnailLayout.beforeExcerpt !== null)
+    assert.equal(thumbnailLayout.beforeExcerpt, thumbnailLayout.imageRole)
   await page.getByRole('radio', { name: 'List', exact: true }).click()
   await thumbnail.waitFor({ state: 'detached' })
   assert.equal(thumbnailCalls.length, 1)
