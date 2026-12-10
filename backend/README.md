@@ -174,7 +174,8 @@ rows remain unchanged; older feed records without the flag mean `false`.
 
 ## Reader media
 
-Article images are opt-in per open body variant. The server uses the stored
+The web client loads images for the displayed body variant on explicit article
+opens, not for implicit cached previews or list cards. The server uses the stored
 article ID, never a client-supplied URL, and reuses cached extraction markup for
 the full article. Up to three distinct image candidates are fetched (including
 failures), two article requests are allowed in flight, and the same article has a

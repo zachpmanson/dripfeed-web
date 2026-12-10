@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 
 export type LoadImages = (
   id: number,
@@ -6,56 +6,32 @@ export type LoadImages = (
   signal: AbortSignal,
 ) => Promise<string | null>
 
-type ImageView = { id: number; extracted: boolean }
-type Result = ImageView & { pending: boolean; body?: string; status?: string }
+type ImageResults = { id: number; excerpt?: string; fulltext?: string }
 
-/** The reader is keyed by epoch/ID; each request also belongs to one body variant. */
+/** Image HTML is render-only, for at most two variants of the open article. */
 export function useArticleImages(id: number | null, extracted: boolean, load?: LoadImages) {
-  const active = useRef<AbortController | null>(null)
-  const [result, setResult] = useState<Result | null>(null)
-  const current = result?.id === id && result.extracted === extracted ? result : null
-  useEffect(
-    () => () => {
-      active.current?.abort()
-      active.current = null
-    },
-    [id, extracted],
-  )
+  const [results, setResults] = useState<ImageResults | null>(null)
+  const variant = extracted ? 'fulltext' : 'excerpt'
+  const body = load && results?.id === id ? results[variant] : undefined
 
-  function clear() {
-    active.current?.abort()
-    active.current = null
-    setResult(null)
-  }
-
-  async function show() {
-    if (id === null || !load || active.current) return
-    const owner = { id, extracted }
+  useEffect(() => {
+    if (id === null || !load || body !== undefined) return
     const controller = new AbortController()
-    active.current = controller
-    setResult({ ...owner, pending: true, status: 'Loading images…' })
-    try {
-      const body = await load(id, extracted, controller.signal)
-      if (!controller.signal.aborted) {
-        setResult(
-          body === null
-            ? null
-            : {
-                ...owner,
-                pending: false,
-                body: body || undefined,
-                status: body ? '' : 'No supported images were available.',
-              },
-        )
+    const { signal } = controller
+    // Let effect replay or a superseding selection cancel before starting a POST.
+    queueMicrotask(async () => {
+      if (signal.aborted) return
+      try {
+        const html = await load(id, extracted, signal)
+        if (!signal.aborted && html !== null) {
+          setResults((current) => ({ ...(current?.id === id ? current : { id }), [variant]: html }))
+        }
+      } catch {
+        // Keep the text-only body if images are unavailable. No automatic retries.
       }
-    } catch {
-      if (!controller.signal.aborted) {
-        setResult({ ...owner, pending: false, status: 'Images unavailable. Try again shortly.' })
-      }
-    } finally {
-      if (active.current === controller) active.current = null
-    }
-  }
+    })
+    return () => controller.abort()
+  }, [id, extracted, load, variant, body])
 
-  return { current, clear, show }
+  return body || undefined
 }

@@ -90,17 +90,15 @@ export function ItemView({
 
   const fulltextId = !readOnly && hasContent && item?.url ? item.id : null
   const fulltext = useFulltext(fulltextId, autoExtract, loadFulltext)
-  const imageView = useArticleImages(
-    hasContent ? item.id : null,
+  const online = useSyncExternalStore(subscribeConnection, networkOnline)
+  const imageBody = useArticleImages(
+    !readOnly && online && hasContent ? item.id : null,
     fulltext.body !== null,
     loadImages,
   )
-  const imageBody = imageView.current?.body
-  const articleBody = fulltext.body ?? item?.body ?? ''
+  const articleBody = imageBody ?? fulltext.body ?? item?.body ?? ''
   const attachment = articleLink(item?.attachmentUrl ?? '')
-  const online = useSyncExternalStore(subscribeConnection, networkOnline)
   const canExtract = Boolean(loadFulltext && fulltextId !== null)
-  const canLoadImages = Boolean(loadImages && hasContent)
 
   // Ref to the sandboxed article iframe so we can reach its document.
   const frameRef = useRef<HTMLIFrameElement | null>(null)
@@ -160,10 +158,9 @@ export function ItemView({
     const border = appTheme.getPropertyValue('--border').trim()
     const colorScheme = appTheme.colorScheme
     const body =
-      imageBody ??
-      (dimBoilerplate && fulltext.body === null
+      dimBoilerplate && fulltext.body === null
         ? dimRepeatedChunks(articleBody, recentBodies)
-        : articleBody)
+        : articleBody
     // Custom CSS must be resource-free AND HTML-raw-text-safe at this style sink.
     const nativePolicy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'${imageBody ? '; img-src data:' : ''}">`
     return `<!doctype html><html data-theme-revision="${themeRevision}"><head><meta charset="utf-8">${nativePolicy}<style>
@@ -237,10 +234,7 @@ export function ItemView({
                       ? 'Retry full article'
                       : 'Full article',
                 pending: fulltext.pending,
-                toggle: () => {
-                  imageView.clear()
-                  fulltext.toggle()
-                },
+                toggle: fulltext.toggle,
               }
             : undefined
         }
@@ -272,35 +266,16 @@ export function ItemView({
           {fulltext.pending ? 'Loading full article…' : fulltext.error}
         </div>
       )}
-      {(canLoadImages || attachment) && (
-        <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-          {canLoadImages && (
-            <>
-              <button
-                type="button"
-                className="min-h-8 rounded border border-app-border px-2 text-app-accent focus-visible:outline-app-accent disabled:opacity-60"
-                onClick={imageBody ? imageView.clear : imageView.show}
-                disabled={imageView.current?.pending || fulltext.pending}
-              >
-                {imageBody ? 'Hide images' : 'Load images'}
-              </button>
-              {imageView.current?.status && (
-                <span role="status" className="text-app-muted">
-                  {imageView.current.status}
-                </span>
-              )}
-            </>
-          )}
-          {attachment && (
-            <a
-              href={attachment}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-app-accent underline"
-            >
-              Open audio/video attachment
-            </a>
-          )}
+      {attachment && (
+        <div className="mb-2 text-sm">
+          <a
+            href={attachment}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-app-accent underline"
+          >
+            Open audio/video attachment
+          </a>
         </div>
       )}
       {!readOnly && online && hasContent && loadPlayback && attachment.startsWith('https://') && (

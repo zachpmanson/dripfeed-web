@@ -220,9 +220,15 @@ try {
   const newest = page.getByRole('list', { name: 'Items' }).getByText('Synthetic article 65', { exact: true })
   await newest.waitFor()
   assert.deepEqual(calls, ['GET /api/v1/bootstrap?recent=10'])
+  const initialImages = page.waitForResponse((r) => r.url() === `${origin}/api/v1/articles/65/images`)
   await newest.click()
+  assert.equal((await initialImages).status(), 200)
   await reader.frameLocator('iframe').getByText('Fixture paragraph 65').waitFor()
-  assert.deepEqual(calls, ['GET /api/v1/bootstrap?recent=10', 'GET /api/v1/articles/65'])
+  assert.deepEqual(calls, [
+    'GET /api/v1/bootstrap?recent=10',
+    'GET /api/v1/articles/65',
+    'POST /api/v1/articles/65/images',
+  ])
   await reader.frameLocator('iframe').getByText('Image caption').waitFor()
   assert.equal(await reader.frameLocator('iframe').locator('img').count(), 0)
 
@@ -311,13 +317,9 @@ try {
   assert.equal((await ctx.request.get(`${origin}${iconPath}`)).status(), 403)
   assert.equal(await page.evaluate(async (path) => (await fetch(path)).status, iconPath), 404)
 
-  // The real route cannot fetch this reserved hostname; alt text survives.
-  const imageButton = (label = 'Load images') =>
-    reader.getByRole('button', { name: label, exact: true })
-  await imageButton().click()
-  await reader.getByText('No supported images were available.').waitFor()
-  assert.equal(await reader.frameLocator('iframe').locator('img').count(), 0)
-  assert(calls.includes('POST /api/v1/articles/65/images'))
+  // The real route could not fetch the reserved hostname; the excerpt still renders.
+  assert.equal(await reader.getByRole('button', { name: /^(Load|Hide) images$/ }).count(), 0)
+  assert.doesNotMatch(await reader.locator('iframe').getAttribute('srcdoc'), /img-src data:/)
 
   // Mock only successful media payloads in Chromium; Go fixture tests exercise
   // the checked transport, real encoder, and ID lookups without public DNS.
@@ -329,6 +331,7 @@ try {
     return route.fulfill({
       json: {
         html: `<p>${fulltext ? 'Extracted fixture prose.' : 'Fixture paragraph 65'}</p>
+        ${fulltext ? '<p>Photo caption in full article</p><a>Blocked link</a><a href="https://publisher.invalid/related">Related story</a>' : ''}
         <img data-dripfeed-image="0" srcset="https://feed.invalid/large" alt="${fulltext ? 'Extracted raster' : 'Excerpt raster'}">
         <img src="https://feed.invalid/never" alt="Blocked raw image">
         <svg><image href="https://feed.invalid/vector"></svg>`,
@@ -354,12 +357,12 @@ try {
     )
     assert.match(await reader.locator('iframe').getAttribute('srcdoc'), /img-src data:/)
   }
-  await imageButton().click()
-  await checkRaster('Excerpt raster')
-  await imageButton('Hide images').click()
+  await page.goto(origin)
   await reader.frameLocator('iframe').getByText('Image caption').waitFor()
-  assert.equal(await reader.frameLocator('iframe').locator('img').count(), 0)
-  assert.doesNotMatch(await reader.locator('iframe').getAttribute('srcdoc'), /img-src data:/)
+  assert.deepEqual(imageVariants, []) // Implicit cached previews do no network work.
+  await newest.click()
+  await checkRaster('Excerpt raster')
+  assert.deepEqual(imageVariants, [false])
 
   // Tab B takes a snapshot before tab A opens 64; both tabs share IndexedDB.
   const tabB = await ctx.newPage()
@@ -374,7 +377,10 @@ try {
   await page.frameLocator('iframe').getByText('Fixture paragraph 64').waitFor()
   await story64(tabB).click()
   await tabB.frameLocator('iframe').getByText('Fixture paragraph 64').waitFor()
-  assert.deepEqual(calls.slice(beforeTwoTab), ['GET /api/v1/articles/64'])
+  assert.deepEqual(
+    calls.slice(beforeTwoTab).filter((call) => !call.endsWith('/images')),
+    ['GET /api/v1/articles/64'],
+  )
   await tabB.close()
 
   // A separate context has its own IndexedDB and must consume the server cursor.
@@ -505,7 +511,7 @@ try {
     .click()
   await frame.getByText('Extracted fixture prose.').waitFor()
   await frame.getByText('Photo caption in full article').waitFor()
-  assert.equal(await frame.locator('img, base, iframe, script, [data-unsafe]').count(), 0)
+  assert.equal(await frame.locator('base, iframe, script, [data-unsafe]').count(), 0)
   assert.equal(await frame.getByText('Blocked link').getAttribute('href'), null)
   const related = frame.getByRole('link', { name: 'Related story' })
   assert.equal(await related.getAttribute('href'), 'https://publisher.invalid/related')
@@ -518,13 +524,10 @@ try {
     'POST /api/v1/articles/64/fulltext',
     'POST /api/v1/articles/65/fulltext',
   ])
-  assert.deepEqual(imageVariants, [false])
-  await imageButton().click()
   await checkRaster('Extracted raster')
   await reader.getByRole('button', { name: 'Feed excerpt', exact: true }).click()
-  await frame.getByText('Fixture paragraph 65').waitFor()
-  assert.equal(await frame.locator('img').count(), 0)
-  assert.deepEqual(imageVariants, [false, true])
+  await checkRaster('Excerpt raster')
+  assert.deepEqual(imageVariants.filter(Boolean), [true])
 
   const iconCalls = []
   await page.route(
@@ -596,7 +599,7 @@ try {
   assert.equal(await page.locator('.feed-icon').count(), 0)
   assert.equal(iconCalls.length, requestsWhenHidden)
   assert(iconCalls.length > 0 && iconCalls.every((url) => url === `${origin}${iconPath}`))
-  assert.deepEqual(imageVariants, [false, true])
+  assert.deepEqual(imageVariants.filter(Boolean), [true])
   const thumbnailPath = '/api/v1/articles/65/thumbnail'
   assert(!calls.some((call) => call.includes('/thumbnail')))
   assert.equal((await ctx.request.get(`${origin}${thumbnailPath}`)).status(), 403)
@@ -940,7 +943,7 @@ try {
           'two-tab cached detail',
           'off-page unread totals; bulk failure and retry, one change, independent-cache replay without off-page metadata, and star/body preservation',
           'full article: manual fallback, keyboard feed settings, explicit-open auto-load, native sanitizer, alternate body toggle',
-          'media: opt-in raster decode, no publisher browser requests, variant isolation, safe attachment links',
+          'media: automatic raster decode, no publisher browser requests, variant isolation, safe attachment links',
           'playback: real same-origin admission and local Basic gate; Blob MP3 and nonfragmented MP4 decode and seek',
           'favicons: same-origin revision route, all three surfaces, persisted hide preference',
           'local newspaper thumbnail: no request before opt-in, same-origin decode, no List thumbnail',

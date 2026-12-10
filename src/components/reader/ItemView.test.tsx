@@ -170,22 +170,17 @@ it('reader Tabler filled/outline states preserve mark-read and star actions', as
   expect(actions.setStar).toHaveBeenLastCalledWith(changed, false)
 })
 
-it('cancels opt-in media on navigation and ignores a late result even if the fetch ignores abort', async () => {
-  let resolve!: (body: string) => void
+it('loads media automatically and ignores a late result after navigation', async () => {
+  const pending = new Map<number, (body: string) => void>()
   const loadImages = vi.fn<
     (id: number, extracted: boolean, signal: AbortSignal) => Promise<string>
-  >(
-    () =>
-      new Promise((done) => {
-        resolve = done
-      }),
-  )
-  const select = (id: number) =>
+  >((id) => new Promise((done) => pending.set(id, done)))
+  const select = (id: number, loaded = true) =>
     act(async () =>
       root.render(
         <ItemView
           key={id}
-          item={{ ...item(id), body: `Excerpt ${id}`, contentLoaded: true }}
+          item={{ ...item(id), body: `Excerpt ${id}`, contentLoaded: loaded }}
           actions={actions}
           loadImages={loadImages}
           feedTitle={() => 'Feed'}
@@ -197,20 +192,20 @@ it('cancels opt-in media on navigation and ignores a late result even if the fet
         />,
       ),
     )
-  await select(1)
+  await select(1, false)
   expect(loadImages).not.toHaveBeenCalled()
-  const load = [...container.querySelectorAll('button')].find(
-    (button) => button.textContent === 'Load images',
-  )!
-  await act(async () => load.click())
+  await select(1)
   expect(loadImages).toHaveBeenCalledTimes(1)
   const [id, extracted, signal] = loadImages.mock.calls[0]
   expect([id, extracted, signal.aborted]).toEqual([1, false, false])
   await select(2)
   expect(signal.aborted).toBe(true)
-  await act(async () => resolve('Late media'))
+  expect(loadImages).toHaveBeenCalledTimes(2)
+  await act(async () => pending.get(1)!('Late media'))
   expect(container.querySelector('iframe')!.srcdoc).toContain('Excerpt 2')
   expect(container.querySelector('iframe')!.srcdoc).not.toMatch(/Late media|img-src/)
+  await act(async () => pending.get(2)!('<p>Current media</p>'))
+  expect(container.querySelector('iframe')!.srcdoc).toContain('Current media')
 })
 
 it('only mounts trusted opt-in playback and disposes URLs on error, offline and ownership change', async () => {

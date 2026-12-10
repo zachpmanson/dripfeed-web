@@ -260,7 +260,7 @@ export default function App() {
               readOnly={offline}
               loadArticle={offline || selectedId === null ? undefined : store.actions.openArticle}
               loadFulltext={offline ? undefined : store.actions.openFulltext}
-              loadImages={offline ? undefined : store.actions.openImages}
+              loadImages={offline || selectedId === null ? undefined : store.actions.openImages}
               loadPlayback={offline || selectedId === null ? undefined : store.actions.openPlayback}
               playbackOwner={owner}
               autoExtract={

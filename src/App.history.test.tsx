@@ -87,6 +87,8 @@ beforeEach(() => {
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = input.replace(/^\/api\/v1/, '')
     paths.push(path)
+    // Image loads are concurrent with extraction and are not part of the ordered history script.
+    if (path.endsWith('/images')) return json({ html: '', base_url: feed.url, images: [] })
     const step = steps.shift()
     if (step?.[0] !== path) throw new Error(`Unexpected request: ${path}, expected ${step?.[0]}`)
     return step[1](init)
@@ -181,7 +183,8 @@ it('tops up the visited feed in list mode, keeping its tail manual and its bodie
   )!
   await act(async () => story.click())
   await waitForUi(() => expect(container.querySelector('iframe')?.srcdoc).toContain('Full body'))
-  expect(paths).toEqual([
+  await waitForUi(() => expect(paths).toContain('/articles/17/images'))
+  expect(paths.filter((path) => !path.endsWith('/images'))).toEqual([
     seed,
     feedPage,
     `${feedPage}&before=25`,
@@ -483,7 +486,12 @@ it.each(['feed', 'folder'])(
     )
     expect(`${location.search}${location.hash}`).toBe('?view=all&nativeItem=24#top')
     expect(history.length).toBe(historyLength)
-    expect(paths).toEqual([seed, '/articles/24', '/articles/24/fulltext'])
+    await waitForUi(() => expect(paths).toContain('/articles/24/images'))
+    expect(paths.filter((path) => !path.endsWith('/images'))).toEqual([
+      seed,
+      '/articles/24',
+      '/articles/24/fulltext',
+    ])
   },
 )
 
