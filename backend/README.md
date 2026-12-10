@@ -151,7 +151,7 @@ Serve this API on the **same HTTPS origin** as the web app. Protect the app and 
 
 ## Polling and limits
 
-There are at most 128 folders and 128 subscriptions. One worker picks due feeds every 15 seconds, with at most 16 polls per pass and one fetch at a time. Success schedules another poll in at least 30 minutes. `Cache-Control: max-age`
+There are at most 128 folders and 128 subscriptions. One worker picks due feeds every 15 seconds, with at most 16 polls per pass and one fetch at a time. Success schedules another poll in at least one hour. `Cache-Control: max-age`
 (or `Expires` when max-age is absent) on 200/304 can extend that interval, taking
 `Age` and `Date` into account. Failure retains articles and validators and uses
 1–60 minute exponential backoff; a valid `Retry-After` on HTTP 429 or 503 can

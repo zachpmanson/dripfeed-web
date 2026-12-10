@@ -74,7 +74,8 @@ func TestPollSchedulingHonorsPublisherMinimum(t *testing.T) {
 		hint, want time.Duration
 		err        error
 	}{
-		{"default", false, 5 * time.Minute, 30 * time.Minute, nil},
+		{"no publisher hint", false, 0, time.Hour, nil},
+		{"short publisher hint", false, 30 * time.Minute, time.Hour, nil},
 		{"publisher freshness", false, 4 * time.Hour, 4 * time.Hour, nil},
 		{"private Retry-After", true, 24 * time.Hour, 24 * time.Hour, errors.New("synthetic 429")},
 		{"backoff floor", false, 5 * time.Second, time.Minute, errors.New("synthetic 429")},
@@ -89,7 +90,10 @@ func TestPollSchedulingHonorsPublisherMinimum(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = deleteFeed(ctx, db, feed.ID) })
-			response := fetched{Body: []byte(rssFixture), PollNotBefore: now.Add(tc.hint).Unix()}
+			response := fetched{Body: []byte(rssFixture)}
+			if tc.hint > 0 {
+				response.PollNotBefore = now.Add(tc.hint).Unix()
+			}
 			p := poller{db: db, now: func() time.Time { return now }, feedKey: key,
 				fetch:        func(context.Context, string, validators) (fetched, error) { return response, tc.err },
 				fetchPrivate: func(context.Context, string, feedCredentials) (fetched, error) { return response, tc.err }}

@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	pollInterval = 30 * time.Minute
+	pollInterval = time.Hour
 	pollBatch    = 16
 	maxItems     = 200
 	pollTick     = 15 * time.Second
