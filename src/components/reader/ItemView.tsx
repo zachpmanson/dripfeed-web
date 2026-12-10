@@ -222,7 +222,29 @@ export function ItemView({
 
   return (
     <article className="flex min-h-0 flex-col overflow-y-auto p-4 md:px-6">
-      <ReaderHeader item={item} focusTitle={focusTitle} actions={actions} readOnly={readOnly} />
+      <ReaderHeader
+        item={item}
+        focusTitle={focusTitle}
+        actions={actions}
+        readOnly={readOnly}
+        fulltextAction={
+          canExtract
+            ? {
+                label:
+                  fulltext.body !== null
+                    ? 'Feed excerpt'
+                    : fulltext.error
+                      ? 'Retry full article'
+                      : 'Full article',
+                pending: fulltext.pending,
+                toggle: () => {
+                  imageView.clear()
+                  fulltext.toggle()
+                },
+              }
+            : undefined
+        }
+      />
       <div className="mb-4 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-xs text-app-muted">
         <div className="flex min-w-0 flex-[1_1_12rem] items-baseline gap-x-2">
           <button
@@ -245,32 +267,13 @@ export function ItemView({
           </span>
         )}
       </div>
-      {(canExtract || canLoadImages || attachment) && (
+      {canExtract && (
+        <div role="status" className={fulltext.error ? 'mb-2 text-sm text-app-muted' : 'sr-only'}>
+          {fulltext.pending ? 'Loading full article…' : fulltext.error}
+        </div>
+      )}
+      {(canLoadImages || attachment) && (
         <div className="mb-2 flex flex-wrap items-center gap-2 text-sm">
-          {canExtract && (
-            <>
-              <button
-                type="button"
-                className="min-h-8 rounded border border-app-border px-2 text-app-accent focus-visible:outline-app-accent disabled:opacity-60"
-                onClick={() => {
-                  imageView.clear()
-                  fulltext.toggle()
-                }}
-                disabled={fulltext.pending}
-              >
-                {fulltext.body !== null
-                  ? 'Feed excerpt'
-                  : fulltext.error
-                    ? 'Retry full article'
-                    : 'Full article'}
-              </button>
-              {(fulltext.pending || fulltext.error) && (
-                <span role="status" className="text-app-muted">
-                  {fulltext.pending ? 'Loading full article…' : fulltext.error}
-                </span>
-              )}
-            </>
-          )}
           {canLoadImages && (
             <>
               <button

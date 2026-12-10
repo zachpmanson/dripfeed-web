@@ -1,20 +1,29 @@
-import { IconStar, IconStarFilled, IconCircleFilled, IconCircle } from '@tabler/icons-react'
+import {
+  IconStar,
+  IconStarFilled,
+  IconCircleFilled,
+  IconCircle,
+  IconFileText,
+} from '@tabler/icons-react'
 import { useEffect, useRef } from 'react'
 import type { NewsItem } from '../../api/types'
 import type { ReaderActions } from '../../hooks'
 import { titleFor } from '../../utils'
 import { IconButton } from '../ui/IconButton'
+import { Spinner } from '../ui/Spinner'
 
 export default function ReaderHeader({
   item,
   focusTitle = false,
   actions,
   readOnly = false,
+  fulltextAction,
 }: {
   item: NewsItem
   focusTitle?: boolean
   actions: ReaderActions
   readOnly?: boolean
+  fulltextAction?: { label: string; pending: boolean; toggle: () => void }
 }) {
   const titleRef = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
@@ -55,6 +64,21 @@ export default function ReaderHeader({
             <IconStar className="btn-icon" aria-hidden="true" />
           )}
         </IconButton>
+        {fulltextAction && (
+          <IconButton
+            variant="bare"
+            title={fulltextAction.label}
+            disabled={fulltextAction.pending}
+            onClick={fulltextAction.toggle}
+            className="text-[1.05rem] leading-none"
+          >
+            {fulltextAction.pending ? (
+              <Spinner />
+            ) : (
+              <IconFileText className="btn-icon" aria-hidden="true" />
+            )}
+          </IconButton>
+        )}
         <IconButton
           variant="bare"
           disabled={readOnly}

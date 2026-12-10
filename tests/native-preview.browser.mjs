@@ -455,8 +455,17 @@ try {
   const extractionCalls = () => calls.filter((call) => call.endsWith('/fulltext'))
   const frame = reader.frameLocator('iframe')
   assert.deepEqual(extractionCalls(), [])
+  // Restore the icon to its original spot between the star and read controls.
+  const fullArticle = reader.getByRole('button', { name: 'Full article', exact: true })
+  const neighbors = await fullArticle.evaluate((button) => [
+    button.previousElementSibling?.getAttribute('aria-label'),
+    button.nextElementSibling?.getAttribute('aria-label'),
+  ])
+  assert.match(neighbors[0] ?? '', /^(Star|Unstar)$/)
+  assert.match(neighbors[1] ?? '', /^Mark (un)?read$/)
   // The real Go endpoint rejects this article's reserved publisher hostname.
-  await reader.getByRole('button', { name: 'Full article', exact: true }).click()
+  await fullArticle.focus()
+  await page.keyboard.press('Enter')
   await reader
     .getByRole('status')
     .getByText('Full article unavailable. Showing the feed excerpt.')
