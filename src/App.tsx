@@ -13,6 +13,7 @@ import AppHeader from './components/app/AppHeader'
 import SyncGate from './components/app/SyncGate'
 import ErrorToast from './components/app/ErrorToast'
 import { buildAppViewModel } from './appViewModel'
+import { fetchNewspaperThumbnailCapability } from './api/native'
 import type { NewsItem } from './api/types'
 
 export default function App() {
@@ -89,7 +90,25 @@ export default function App() {
     setDimBoilerplate,
   } = useThemePreferences()
 
-  if (store.authFailure || !store.ready || bound.epoch !== store.epoch) {
+  const localPreview = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
+  const ready = !store.authFailure && store.ready && bound.epoch === store.epoch
+  const [thumbnailEpoch, setThumbnailEpoch] = useState('')
+  useEffect(() => {
+    const epoch = store.epoch
+    if (localPreview || window.location.protocol !== 'https:' || !ready || !epoch || store.offline)
+      return
+    const controller = new AbortController()
+    void fetchNewspaperThumbnailCapability(controller.signal)
+      .then((enabled) => {
+        if (!controller.signal.aborted) setThumbnailEpoch(enabled ? epoch : '')
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setThumbnailEpoch('')
+      })
+    return () => controller.abort()
+  }, [localPreview, ready, store.epoch, store.offline])
+
+  if (!ready) {
     return (
       <SyncGate
         authFailure={store.authFailure}
@@ -100,7 +119,7 @@ export default function App() {
   }
 
   const { pool, feeds, folders, loadingMore, offline } = store
-  const localPreview = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname)
+  const thumbnailsAvailable = localPreview || (store.epoch !== '' && thumbnailEpoch === store.epoch)
 
   const model = buildAppViewModel({
     pool,
@@ -211,7 +230,7 @@ export default function App() {
             feedTitle={feedTitle}
             feedById={feedById}
             showFavicons={showFavicons && !offline}
-            showNewspaperThumbnails={localPreview && showNewspaperThumbnails && !offline}
+            showNewspaperThumbnails={thumbnailsAvailable && showNewspaperThumbnails && !offline}
             singleClickRead={!offline && singleClickRead}
             onSelect={(id, focusReader) => {
               if (focusReader && unreadOnly) setListFocusId(id)
@@ -315,7 +334,7 @@ export default function App() {
           onArticleCss={setArticleCss}
           onShowFavicons={setShowFavicons}
           showNewspaperThumbnails={showNewspaperThumbnails}
-          onShowNewspaperThumbnails={localPreview ? setShowNewspaperThumbnails : undefined}
+          onShowNewspaperThumbnails={thumbnailsAvailable ? setShowNewspaperThumbnails : undefined}
           onSingleClickRead={setSingleClickRead}
           onDimBoilerplate={setDimBoilerplate}
           onClose={() => setShowSettings(false)}

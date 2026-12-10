@@ -22,14 +22,15 @@ func main() {
 	path := flag.String("db", "dripfeed.sqlite", "SQLite database file")
 	origin := flag.String("origin", "", "exact public browser origin, e.g. https://feeds.example.org; empty disables Origin-bearing writes")
 	feedKeyFile := flag.String("feed-key-file", "", "private file containing a raw 32-byte feed credential key")
+	hostedThumbnails := flag.Bool("hosted-thumbnails", false, "allow newspaper thumbnails on the exact HTTPS origin behind an authenticated proxy")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var err error
 	if *systemdSocket {
-		err = runSystemd(ctx, *path, *origin, *feedKeyFile)
+		err = runSystemd(ctx, *path, *origin, *feedKeyFile, *hostedThumbnails)
 	} else {
-		err = run(ctx, *address, *path, *origin, *feedKeyFile)
+		err = runServer(ctx, *address, *path, *origin, *feedKeyFile, nil, *hostedThumbnails)
 	}
 	if err != nil {
 		log.Print(err)
@@ -38,18 +39,18 @@ func main() {
 }
 
 func run(ctx context.Context, address, path, origin, feedKeyFile string) error {
-	return runServer(ctx, address, path, origin, feedKeyFile, nil)
+	return runServer(ctx, address, path, origin, feedKeyFile, nil, false)
 }
 
-func runSystemd(ctx context.Context, path, origin, feedKeyFile string) error {
+func runSystemd(ctx context.Context, path, origin, feedKeyFile string, hostedThumbnails bool) error {
 	listener, err := systemdListener()
 	if err != nil {
 		return fmt.Errorf("-systemd-socket: %w", err)
 	}
-	return runServer(ctx, "", path, origin, feedKeyFile, listener)
+	return runServer(ctx, "", path, origin, feedKeyFile, listener, hostedThumbnails)
 }
 
-func runServer(ctx context.Context, address, path, origin, feedKeyFile string, listener net.Listener) error {
+func runServer(ctx context.Context, address, path, origin, feedKeyFile string, listener net.Listener, hostedThumbnails bool) error {
 	var addr netip.AddrPort
 	if listener != nil {
 		defer listener.Close()
@@ -65,6 +66,9 @@ func runServer(ctx context.Context, address, path, origin, feedKeyFile string, l
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || origin != u.Scheme+"://"+u.Host {
 			return errors.New("-origin must be an exact HTTP(S) origin without credentials, path, query, or fragment")
 		}
+	}
+	if hostedThumbnails && httpsOriginHost(origin) == "" {
+		return errors.New("-hosted-thumbnails requires an exact HTTPS -origin")
 	}
 	db, err := openDB(path)
 	if err != nil {
@@ -83,7 +87,7 @@ func runServer(ctx context.Context, address, path, origin, feedKeyFile string, l
 		log.Print("feed credential key file is unusable; private feeds are disabled")
 	}
 	srv := &http.Server{
-		Handler:           newAPI(db, origin, feedKey),
+		Handler:           newAPIWithThumbnails(db, origin, feedKey, hostedThumbnails),
 		ReadHeaderTimeout: 4 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      15 * time.Second,

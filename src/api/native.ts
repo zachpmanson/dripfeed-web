@@ -165,6 +165,19 @@ export function feedIconPath(id: number, revision = 0) {
 export const fetchFeedIcon = (path: string, signal: AbortSignal) =>
   fetchSmallRaster(path, signal, 16 << 10, [350, 900])
 
+export async function fetchNewspaperThumbnailCapability(signal: AbortSignal) {
+  const response = await fetch(`${API_PREFIX}/newspaper-thumbnails`, {
+    mode: 'same-origin',
+    credentials: 'same-origin',
+    redirect: 'error',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    signal,
+  })
+  void response.body?.cancel().catch(() => {})
+  return response.status === 204
+}
+
 export const fetchArticleThumbnail = (id: number, signal: AbortSignal) =>
   isId(id)
     ? fetchSmallRaster(`${API_PREFIX}/articles/${id}/thumbnail`, signal, 48 << 10)

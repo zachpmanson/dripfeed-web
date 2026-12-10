@@ -133,6 +133,13 @@ func (s *smallRasterService) get(ctx context.Context, id, revision int64) (raste
 	}
 }
 
+func positiveSameOrigin(r *http.Request, origin string) bool {
+	site, caller := r.Header.Values("Sec-Fetch-Site"), r.Header.Values("Origin")
+	return (len(site) != 0 || len(caller) != 0) &&
+		(len(site) == 0 || len(site) == 1 && site[0] == "same-origin") &&
+		(len(caller) == 0 || len(caller) == 1 && origin != "" && caller[0] == origin)
+}
+
 func (s *smallRasterService) serve(origin, label string, revisioned bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
@@ -142,10 +149,7 @@ func (s *smallRasterService) serve(origin, label string, revisioned bool) http.H
 			problem(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		site, caller := r.Header.Values("Sec-Fetch-Site"), r.Header.Values("Origin")
-		if (len(site) == 0 && len(caller) == 0) ||
-			(len(site) != 0 && (len(site) != 1 || site[0] != "same-origin")) ||
-			(len(caller) != 0 && (len(caller) != 1 || origin == "" || caller[0] != origin)) {
+		if !positiveSameOrigin(r, origin) {
 			problem(w, http.StatusForbidden, "cross-origin request not allowed")
 			return
 		}

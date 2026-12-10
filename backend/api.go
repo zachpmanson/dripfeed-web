@@ -27,17 +27,25 @@ func (e invalid) Error() string { return string(e) }
 type endpoint func(http.ResponseWriter, *http.Request) (any, error)
 
 func newAPI(db *sql.DB, origin string, feedKey cipher.AEAD) http.Handler {
+	return newAPIWithThumbnails(db, origin, feedKey, false)
+}
+
+func newAPIWithThumbnails(db *sql.DB, origin string, feedKey cipher.AEAD, hosted bool) http.Handler {
 	dial := (&net.Dialer{}).DialContext
 	// Keep the shared DNS/TCP/TLS ceiling even with playback enabled.
 	slots := make(chan struct{}, 10)
+	host := localPreviewHost(origin)
+	if hosted {
+		host = httpsOriginHost(origin)
+	}
 	var thumbnail fetcher
-	if localPreviewHost(origin) != "" {
+	if host != "" {
 		thumbnail = imageFetcher(interactiveLookup, dial, origin, thumbnailRasterProfile, slots)
 	}
-	return apiWithMedia(db, origin, feedKey, articleFetcher(interactiveLookup, dial, origin, slots),
+	return apiWithThumbnailHost(db, origin, feedKey, articleFetcher(interactiveLookup, dial, origin, slots),
 		imageFetcher(interactiveLookup, dial, origin, articleRasterProfile, slots),
 		imageFetcher(interactiveLookup, dial, origin, iconRasterProfile, slots),
-		resourceFetcher(interactiveLookup, dial, playbackProfile, origin, slots), thumbnail)
+		resourceFetcher(interactiveLookup, dial, playbackProfile, origin, slots), thumbnail, host)
 }
 
 func localPreviewHost(origin string) string {
@@ -51,21 +59,42 @@ func localPreviewHost(origin string) string {
 	return ""
 }
 
+func httpsOriginHost(origin string) string {
+	u, err := url.Parse(origin)
+	if err == nil && u.Scheme == "https" && u.Hostname() != "" && origin == "https://"+u.Host {
+		return u.Host
+	}
+	return ""
+}
+
 func apiWithMedia(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML, fetchImage, fetchIcon, fetchPlayback, fetchThumbnail fetcher) http.Handler {
+	return apiWithThumbnailHost(db, origin, feedKey, fetchHTML, fetchImage, fetchIcon, fetchPlayback, fetchThumbnail, localPreviewHost(origin))
+}
+
+func apiWithThumbnailHost(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML, fetchImage, fetchIcon, fetchPlayback, fetchThumbnail fetcher, host string) http.Handler {
 	fulltext := fulltextService{db: db, fetch: fetchHTML, active: make(map[int64]bool)}
 	images := articleImageService{db: db, fetch: fetchImage, fulltext: &fulltext,
 		active: make(map[int64]bool), recent: make(map[int64]time.Time)}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/feeds/{id}/icon", feedIcons(db, fetchIcon).serve(origin, "feed icon", true))
-	if host := localPreviewHost(origin); fetchThumbnail != nil && host != "" {
-		serve := articleThumbnails(db, fetchThumbnail).serve(origin, "article thumbnail", false)
-		mux.HandleFunc("GET /api/v1/articles/{id}/thumbnail", func(w http.ResponseWriter, r *http.Request) {
-			if r.Host != host {
-				http.NotFound(w, r)
+	if fetchThumbnail != nil && host != "" {
+		exactHost := func(handle http.HandlerFunc) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				if r.Host != host {
+					http.NotFound(w, r)
+					return
+				}
+				handle(w, r)
+			}
+		}
+		mux.HandleFunc("GET /api/v1/articles/{id}/thumbnail", exactHost(articleThumbnails(db, fetchThumbnail).serve(origin, "article thumbnail", false)))
+		mux.HandleFunc("GET /api/v1/newspaper-thumbnails", exactHost(func(w http.ResponseWriter, r *http.Request) {
+			if !positiveSameOrigin(r, origin) {
+				problem(w, http.StatusForbidden, "cross-origin request not allowed")
 				return
 			}
-			serve(w, r)
-		})
+			w.WriteHeader(http.StatusNoContent)
+		}))
 	}
 	playback := playbackService{db: db, fetch: fetchPlayback}
 	mux.HandleFunc("POST /api/v1/articles/{id}/playback", playback.serve(origin))

@@ -9,11 +9,13 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -146,6 +148,114 @@ func TestArticleThumbnailMetadataAndRoute(t *testing.T) {
 	}
 	if w := serve(thumbnailRequest(3)); w.Code != 404 {
 		t.Fatalf("cached bytes survived owner deletion: %d", w.Code)
+	}
+}
+
+func TestHostedThumbnailsBehindHTTPSProxy(t *testing.T) {
+	const origin = "https://reader.example.org"
+	const host = "reader.example.org"
+	const capability = "/api/v1/newspaper-thumbnails"
+	const thumbnail = "/api/v1/articles/1/thumbnail"
+	const candidate = "https://publisher.example.org/image.png"
+	db := dbForTest(t, filepath.Join(t.TempDir(), "hosted.sqlite"))
+	if _, err := db.Exec(`INSERT INTO feeds(id,url) VALUES (1,'https://publisher.example.org/rss');
+INSERT INTO articles(id,feed_id,item_key,image_url,title,url,content) VALUES (1,1,'item',?,'','','')`, candidate); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{capability, thumbnail} {
+		r := httptest.NewRequest("GET", origin+path, nil)
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		for _, enabled := range []bool{false, true} {
+			base := origin
+			if enabled {
+				base = "http://" + host // An HTTP origin must never activate hosted mode.
+			}
+			w := httptest.NewRecorder()
+			newAPIWithThumbnails(db, base, nil, enabled).ServeHTTP(w, r)
+			if w.Code != 404 {
+				t.Fatalf("unexpected disabled route %s: %d", path, w.Code)
+			}
+		}
+	}
+	var loads atomic.Int32
+	data := fixtureRaster(t, 512, 256, "image/png")
+	fetch := func(_ context.Context, raw string, _ validators) (fetched, error) {
+		loads.Add(1)
+		if raw != candidate {
+			t.Errorf("unexpected candidate %q", raw)
+			return fetched{}, errors.New("unexpected candidate")
+		}
+		return fetched{ContentType: "image/png", Body: data}, nil
+	}
+	api := apiWithThumbnailHost(db, origin, nil, nil, nil, nil, nil, fetch, httpsOriginHost(origin))
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+			t.Error("proxy forwarded browser credentials")
+		}
+		api.ServeHTTP(w, r)
+	}))
+	defer upstream.Close()
+	target, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	front := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if user, pass, ok := r.BasicAuth(); !ok || user != "fixture" || pass != "fixture-only" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="fixture"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		r.Header.Del("Authorization")
+		r.Header.Del("Cookie")
+		proxy.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	for _, tc := range []struct {
+		name, path, method, site, requestHost string
+		auth                                  bool
+		status                                int
+	}{
+		{"anonymous capability", capability, "GET", "same-origin", host, false, 401},
+		{"anonymous raster", thumbnail, "GET", "same-origin", host, false, 401},
+		{"wrong host", thumbnail, "GET", "same-origin", "other.example.org", true, 404},
+		{"cross-origin capability", capability, "GET", "same-site", host, true, 403},
+		{"missing origin evidence", thumbnail, "GET", "", host, true, 403},
+		{"cross-origin raster", thumbnail, "GET", "cross-site", host, true, 403},
+		{"HEAD raster", thumbnail, "HEAD", "same-origin", host, true, 405},
+		{"capability", capability, "GET", "same-origin", host, true, 204},
+		{"raster", thumbnail, "GET", "same-origin", host, true, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := http.NewRequest(tc.method, front.URL+tc.path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Host = tc.requestHost
+			if tc.site != "" {
+				r.Header.Set("Sec-Fetch-Site", tc.site)
+			}
+			if tc.auth {
+				r.SetBasicAuth("fixture", "fixture-only")
+				r.Header.Set("Cookie", "test=canary")
+			}
+			resp, err := front.Client().Do(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != tc.status || resp.TLS == nil {
+				t.Fatalf("wanted HTTPS %d, got %d", tc.status, resp.StatusCode)
+			}
+			if tc.status == 200 {
+				shape, err := png.DecodeConfig(resp.Body)
+				if err != nil || shape.Width != 256 || shape.Height != 128 || resp.Header.Get("Cache-Control") != "no-store" || loads.Load() != 1 {
+					t.Fatalf("unexpected raster or fetch count: %+v %v %d", shape, err, loads.Load())
+				}
+			} else if loads.Load() != 0 {
+				t.Fatal("unexpected publisher request")
+			}
+		})
 	}
 }
 

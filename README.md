@@ -94,8 +94,9 @@ unread totals. Older bundles do not replay bulk reads and are not supported.
   Use **Open audio/video attachment** to visit it separately if playback is
   unavailable. Nothing plays automatically; the player is discarded when you
   leave the reader. The list never requests article images.
-- **Show newspaper thumbnails (online)** is off by default and available only
-  in the local preview. It uses existing feed-declared PNG/JPEG image enclosures
+- **Show newspaper thumbnails (online)** is off by default. It is available in
+  the loopback preview and HTTPS deployments that opt in with `-hosted-thumbnails`.
+  It uses existing feed-declared PNG/JPEG image enclosures
   (including Media RSS image content), not inline pictures, `media:thumbnail`,
   or publisher pages. Only larger newspaper cards near the viewport can request
   an image; the browser requests Dripfeed, never the publisher, but Dripfeed may

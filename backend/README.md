@@ -101,7 +101,7 @@ or a `503` due to a missing or unusable key for new protected feeds writes
 nothing, including no change events. New folders and feeds emit standard
 upserts in the same transaction; the normal poller picks up subscriptions later.
 
-## Local newspaper thumbnails
+## Newspaper thumbnails
 
 Article metadata may include `has_thumbnail: true` when native ingestion stored
 an eligible image enclosure or Media RSS image `content`. This is availability,
@@ -110,10 +110,15 @@ no new candidate extraction or migration; `media:thumbnail`, body images,
 article pages, feed icons and AV enclosures are not fallback sources. Previously
 logged rows are not rewritten.
 
-`GET /api/v1/articles/{id}/thumbnail` is registered only for an exact `-origin`
-using `127.0.0.1`, `localhost`, or `[::1]`, and needs the matching `Host` and
-positive same-origin Fetch Metadata or exact `Origin` evidence. It accepts no
-query or body and does not perform publisher work on HEAD. The route selects
+`GET /api/v1/articles/{id}/thumbnail` is enabled for loopback preview origins.
+For a hosted preview, enable `-hosted-thumbnails` only after verifying that the
+exact HTTPS `-origin` is served behind an authenticated reverse proxy with an
+isolated backend listener and public-only egress. The proxy must preserve `Host`,
+`Origin` and Fetch Metadata. `GET /api/v1/newspaper-thumbnails` returns `204` when
+enabled so the web app can offer its opt-in setting. Both routes require the
+matching `Host` and positive same-origin Fetch Metadata or exact `Origin`
+evidence. The image endpoint accepts no query or body, and HEAD does not
+trigger publisher work. The route selects
 only the stored candidate for that article. PNG/JPEG use the same pinned,
 credential-free transport, shared setup limits, and fresh raster encoder as
 reader images and feed icons. Each thumbnail has a 2.2 s fetch/encode budget,
@@ -123,8 +128,8 @@ fetches, rejects busy requests rather than queueing, and permits at most two
 in-flight thumbnail jobs total, one per ID. The in-memory server cache holds up
 to 128 successes/misses (one hour/five minutes), always checking the current
 article and candidate; HTTP responses are `no-store`. Browser opt-in controls
-when the app makes requests; as with the rest of the local preview, this is not
-a security boundary against other processes with access to the loopback API.
+when the app makes requests; it is not a substitute for proxy authentication or
+listener isolation.
 
 ## Password-protected RSS
 
