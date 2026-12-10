@@ -215,11 +215,12 @@ func limitedDial(dial connector, slots chan struct{}, timeout time.Duration, sec
 
 type validators struct{ ETag, LastModified string }
 type fetched struct {
-	Body        []byte
-	ContentType string
-	URL         *url.URL
-	NotModified bool
-	Validators  validators
+	Body          []byte
+	ContentType   string
+	URL           *url.URL
+	NotModified   bool
+	Validators    validators
+	PollNotBefore int64
 }
 
 type fetcher func(context.Context, string, validators) (fetched, error)
@@ -334,6 +335,9 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 		}
 		defer resp.Body.Close()
 		result := fetched{URL: resp.Request.URL}
+		if isFeed {
+			result.PollNotBefore = pollNotBefore(resp.StatusCode, resp.Header, time.Now())
+		}
 		if isFeed && credentials == nil && resp.Request.Response == nil {
 			result.Validators = validators{ETag: shortHeader(resp.Header.Get("ETag")), LastModified: shortHeader(resp.Header.Get("Last-Modified"))}
 			if resp.StatusCode == http.StatusNotModified && previous != (validators{}) {
@@ -351,7 +355,7 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 			if credentials != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 				return fetched{}, errFeedAuthRejected
 			}
-			return fetched{}, fmt.Errorf("feed returned HTTP %d", resp.StatusCode)
+			return fetched{PollNotBefore: result.PollNotBefore}, fmt.Errorf("feed returned HTTP %d", resp.StatusCode)
 		}
 		if enc := resp.Header.Values("Content-Encoding"); len(enc) > 0 && (len(enc) != 1 || !strings.EqualFold(enc[0], "identity")) {
 			return fetched{}, errors.New("feed used an unsupported content encoding")

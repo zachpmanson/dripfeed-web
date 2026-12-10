@@ -107,7 +107,7 @@ func (p poller) pollPrivate(ctx context.Context, f pendingFeed, sealed []byte) (
 		return fetched{}, errFeedAuthRejected
 	}
 	if err != nil {
-		return fetched{}, errors.New("private feed request failed")
+		return fetched{PollNotBefore: response.PollNotBefore}, errors.New("private feed request failed")
 	}
 	response.Validators = validators{}
 	if response.URL != nil {
@@ -272,7 +272,7 @@ func (p poller) record(ctx context.Context, id int64, response fetched, parsed *
 			fails = min(fails+1, 7)
 			delay := min(time.Minute<<uint(fails-1), time.Hour)
 			f, err := scanFeed(tx.QueryRowContext(ctx, `UPDATE feeds SET last_checked=?,poll_error=?,failures=?,next_poll=?
-WHERE id=? RETURNING `+feedCols, checked, clip(fetchErr.Error(), 200), fails, checked+int64(delay.Seconds()), id))
+WHERE id=? RETURNING `+feedCols, checked, clip(fetchErr.Error(), 200), fails, max(checked+int64(delay.Seconds()), response.PollNotBefore), id))
 			if err != nil {
 				return err
 			}
@@ -299,7 +299,7 @@ WHERE id=? RETURNING `+feedCols, checked, clip(fetchErr.Error(), 200), fails, ch
 next_poll=?,etag=?,last_modified=?,source_title=coalesce(?,source_title),
 icon_revision=icon_revision+CASE WHEN coalesce(?,icon_url)<>icon_url THEN 1 ELSE 0 END,
 icon_url=coalesce(?,icon_url) WHERE id=? RETURNING `+feedCols,
-			checked, checked, checked+int64(pollInterval.Seconds()), response.Validators.ETag, response.Validators.LastModified, sourceTitle, iconURL, iconURL, id))
+			checked, checked, max(checked+int64(pollInterval.Seconds()), response.PollNotBefore), response.Validators.ETag, response.Validators.LastModified, sourceTitle, iconURL, iconURL, id))
 		if err != nil {
 			return err
 		}
