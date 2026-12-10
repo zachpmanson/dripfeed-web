@@ -108,8 +108,9 @@ unread totals. Older bundles do not replay bulk reads and are not supported.
   pane or card's near-viewport area. Older cached rows may lack the availability
   flag until replaced by bootstrap or a new article upsert.
 - **Show feed icons** in Settings controls the sidebar, list and newspaper.
-  When enabled, Dripfeed may fetch feed-declared icons through its bounded
-  server-side image fetcher. Missing and unsupported icons use the RSS glyph.
+  When enabled, Dripfeed uses feed-declared images first and falls back to a
+  favicon discovered on the feed’s website. All requests go through Dripfeed;
+  missing and unsupported icons use the RSS glyph.
 - Read/unread and star/unstar update this tab immediately. If a write fails,
   only that change is rolled back. If the write succeeds but sync is interrupted,
   the tab keeps showing the change until it can catch up. Sidebar unread totals

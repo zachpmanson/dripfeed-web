@@ -46,7 +46,7 @@ type raster struct {
 
 func imageFetcher(lookup resolver, connect connector, origin string, p rasterProfile, slots chan struct{}) fetcher {
 	return resourceFetcher(lookup, connect, fetchProfile{
-		"image/png, image/jpeg", []string{"image/png", "image/jpeg"}, p.timeout, p.input, false,
+		accept: "image/png, image/jpeg", kinds: []string{"image/png", "image/jpeg"}, timeout: p.timeout, maxBody: p.input,
 	}, origin, slots)
 }
 

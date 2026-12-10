@@ -200,16 +200,22 @@ Article media includes inline HTML `img src`, RSS and Atom enclosures, and Media
 RSS `content` (direct or inside `group`). Inline images use the article URL or,
 for new linkless items, the final feed URL; extracted images use the final page
 URL. The first supported enclosure is added if not already inline. Audio/video
-attachments keep an external fallback link. No SVG, GIF, `srcset`, website
-favicon discovery or publisher subdocuments are proxied. The v5 migration follows the v4 credential schema and keeps existing
+attachments keep an external fallback link. No SVG, GIF, `srcset` or publisher
+subdocuments are proxied as article media. The v5 migration follows the v4 credential schema and keeps existing
 credentials, rows, and cached prose. It clears HTTP validators once so that the
 next scheduled poll can parse icon declarations even if the feed hasn't changed.
 Old entries are not backfilled with enclosure metadata, and old extracted prose
 has no image references.
 
-RSS channel images and Atom logo/icon declarations are recorded on successful
-polls. Icons use the same checked image transport (no cookies, auth, referrer,
-upstream headers, or unchecked redirects). Icon limits are 2.5 seconds, 128 KiB
+RSS channel images and Atom logo/icon declarations are preferred. If absent,
+Dripfeed uses the website origin from the feed link or the origin the feed came
+from. A visible icon request can fetch up to 64 KiB of homepage HTML and try one
+same-site `rel=icon` link, then `/favicon.ico`. Discovery stays on the original
+hostname and only allows HTTP to HTTPS upgrades, not downgrades. PNG, JPEG and
+PNG-backed ICO entries are accepted; BMP-only ICO, SVG and other formats are not.
+Only generated PNG/JPEG bytes reach the browser. All icon fetches use the checked
+transport (no cookies, auth, referrer, upstream headers, or unchecked redirects).
+Icon limits are 2.5 seconds total, 128 KiB per image
 input, a 2048px dimension and 1 Mi pixel area, and 48px / 16 KiB output. Six
 unique icon loads may run concurrently; duplicate requests share work. An
 in-memory cache of up to 128 entries retains successful icons for an hour and

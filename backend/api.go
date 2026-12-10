@@ -44,7 +44,7 @@ func newAPIWithThumbnails(db *sql.DB, origin string, feedKey cipher.AEAD, hosted
 	}
 	return apiWithThumbnailHost(db, origin, feedKey, articleFetcher(interactiveLookup, dial, origin, slots),
 		imageFetcher(interactiveLookup, dial, origin, articleRasterProfile, slots),
-		imageFetcher(interactiveLookup, dial, origin, iconRasterProfile, slots),
+		feedIconFetcher(interactiveLookup, dial, origin, slots),
 		resourceFetcher(interactiveLookup, dial, playbackProfile, origin, slots), thumbnail, host)
 }
 

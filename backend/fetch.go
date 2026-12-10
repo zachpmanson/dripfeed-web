@@ -246,11 +246,12 @@ type fetchProfile struct {
 	timeout    time.Duration
 	maxBody    int
 	wholeHTTPS bool
+	iconSite   bool // For website discovery only: keep redirects on the original host.
 }
 
 var (
-	feedProfile = fetchProfile{"application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1", nil, 12 * time.Second, maxFeedBody, false}
-	htmlProfile = fetchProfile{"text/html", []string{"text/html"}, 5 * time.Second, maxPageHTML, false}
+	feedProfile = fetchProfile{accept: "application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1", timeout: 12 * time.Second, maxBody: maxFeedBody}
+	htmlProfile = fetchProfile{accept: "text/html", kinds: []string{"text/html"}, timeout: 5 * time.Second, maxBody: maxPageHTML}
 )
 
 func safeFetcher(lookup resolver, connect connector) fetcher {
@@ -307,6 +308,9 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 			u, err := validate(req.URL.String())
 			if err != nil {
 				return err
+			}
+			if profile.iconSite && !sameIconOrigin(via[0].URL, u) {
+				return errors.New("favicon discovery redirected outside the website")
 			}
 			if credentials != nil && (u.Scheme != "https" || u.Host != via[0].URL.Host) {
 				return errPrivateRedirect

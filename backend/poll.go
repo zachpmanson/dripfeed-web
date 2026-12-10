@@ -277,7 +277,8 @@ func (p poller) record(ctx context.Context, id int64, response fetched, parsed *
 	}
 	return transact(ctx, p.db, func(tx *sql.Tx) error {
 		var fails int
-		if err := tx.QueryRowContext(ctx, `SELECT failures FROM feeds WHERE id=?`, id).Scan(&fails); err != nil {
+		var previousIcon string
+		if err := tx.QueryRowContext(ctx, `SELECT failures,icon_url FROM feeds WHERE id=?`, id).Scan(&fails, &previousIcon); err != nil {
 			if errors.Is(err, sql.ErrNoRows) { // Deleted during fetch; the old ID is never reused.
 				return nil
 			}
@@ -301,6 +302,9 @@ WHERE id=? RETURNING `+feedCols, checked, clip(fetchErr.Error(), 200), fails, ma
 			if parsed.Image != nil {
 				icon = rasterURL(parsed.Image.URL, response.URL)
 			}
+			if icon == "" {
+				icon = faviconSite(parsed.Link, response.URL)
+			}
 			iconURL = &icon
 			// Standard feeds normally list newest first; insert in reverse order
 			// so those entries also land first in ID-ordered history.
@@ -309,6 +313,10 @@ WHERE id=? RETURNING `+feedCols, checked, clip(fetchErr.Error(), 200), fails, ma
 					return err
 				}
 			}
+		} else if response.NotModified && previousIcon == "" {
+			// Existing feeds can start discovery without clearing their validators.
+			icon := faviconSite("", response.URL)
+			iconURL = &icon
 		}
 		f, err := scanFeed(tx.QueryRowContext(ctx, `UPDATE feeds SET last_checked=?,last_success=?,poll_error='',failures=0,
 next_poll=?,etag=?,last_modified=?,source_title=coalesce(?,source_title),
