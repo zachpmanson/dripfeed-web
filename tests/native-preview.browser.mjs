@@ -880,11 +880,17 @@ try {
   }
   const settingsDialog = authTab.getByRole('dialog', { name: 'Settings' })
   const importedUrl = 'https://news.example.org/imported.xml'
+  const importedPrivateUrl = 'https://news.example.org/imported-private.xml'
+  const importedSecret = 'opml-fixture-password-2c3e'
+  const rawPrivateUrl = `https://opml-fixture-user:${importedSecret}@news.example.org/imported-private.xml`
   const importFixture = {
     name: 'subscriptions.opml',
     mimeType: 'application/xml',
     buffer: Buffer.from(`<opml version="2.0"><body>
-      <outline text="Imported folder"><outline type="rss" text="Imported feed" xmlUrl="${importedUrl}"/></outline>
+      <outline text="Imported folder">
+        <outline type="rss" text="Imported feed" xmlUrl="${importedUrl}"/>
+        <outline type="rss" text="${rawPrivateUrl}" xmlUrl="${rawPrivateUrl}"/>
+      </outline>
       <outline type="rss" text="Do not rename" xmlUrl="${feedUrl}"/>
     </body></opml>`),
   }
@@ -893,8 +899,13 @@ try {
     await settingsDialog.getByRole('button', { name: 'Import OPML' }).click()
     await settingsDialog.getByRole('status').filter({ hasText: status }).waitFor()
   }
-  await importFile('Added 1 feed and 1 folder. Skipped 1 duplicate feed')
-  await importFile('Added 0 feeds and 0 folders. Skipped 2 duplicate feeds')
+  await importFile('Added 2 feeds and 1 folder. Skipped 1 duplicate feed')
+  await importFile('Added 0 feeds and 0 folders. Skipped 3 duplicate feeds')
+  const mixedDownload = authTab.waitForEvent('download')
+  await settingsDialog.getByRole('button', { name: 'Export OPML', exact: true }).click()
+  const mixedOpml = await readFile(await (await mixedDownload).path(), 'utf8')
+  assert(mixedOpml.includes(`xmlUrl="${importedPrivateUrl}"`))
+  assert(!mixedOpml.includes(importedSecret) && !mixedOpml.includes('opml-fixture-user'))
   assert(authorized.includes('/api/v1/import/opml'))
   await authTab.keyboard.press('Escape')
   await settingsDialog.waitFor({ state: 'hidden' })
@@ -929,7 +940,7 @@ try {
           'missing detail return',
           'local app Basic Auth separate from write-only feed credentials',
           'feed credential keyboard entry and reset; no credential artifacts in browser storage or OPML',
-          'authenticated OPML file import, duplicate skip, and persisted folder/subscription',
+          'mixed public/protected OPML import; duplicate skip, persisted folders, and scrubbed export',
           'dismissed queued form never POSTs; an in-flight POST cannot close a newer form',
         ],
         calls,

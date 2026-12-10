@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/cipher"
 	"database/sql"
 	"encoding/xml"
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -30,7 +32,10 @@ type opmlResult struct {
 	UnsupportedOutlines int `json:"unsupported_outlines"`
 }
 
-type opmlSubscription struct{ url, title, folder string }
+type opmlSubscription struct {
+	url, title, folder string
+	credentials        *feedCredentials
+}
 
 type opmlCatalog struct {
 	folders []string
@@ -38,7 +43,7 @@ type opmlCatalog struct {
 	skips   opmlResult
 }
 
-func opmlImport(db *sql.DB) endpoint {
+func opmlImport(db *sql.DB, feedKey cipher.AEAD) endpoint {
 	return func(w http.ResponseWriter, r *http.Request) (any, error) {
 		kind, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 		if err != nil || kind != "application/xml" || len(r.Header.Values("Content-Type")) != 1 ||
@@ -56,7 +61,7 @@ func opmlImport(db *sql.DB) endpoint {
 		if err != nil {
 			return nil, err
 		}
-		return mergeOPML(r.Context(), db, catalog)
+		return mergeOPML(r.Context(), db, catalog, feedKey)
 	}
 }
 
@@ -271,18 +276,15 @@ func parseOPML(data []byte) (out opmlCatalog, _ error) {
 				if rawURL, hasURL := attrs["xmlUrl"]; hasURL {
 					next.leaf = true
 					rawURL = strings.TrimSpace(rawURL)
-					if opmlUserinfo.MatchString(rawURL) {
-						return out, invalid("OPML feed URLs must not contain usernames or passwords")
-					}
-					u, err := feedURL(rawURL)
+					entry, err := parseOPMLSubscription(rawURL, title, next.folder)
 					if err != nil {
+						return out, err
+					}
+					if entry.url == "" {
 						out.skips.InvalidFeeds++
 						break
 					}
-					if strings.TrimSpace(title) == "" || title == u.String() {
-						title = ""
-					}
-					out.feeds = append(out.feeds, opmlSubscription{u.String(), clip(title, 200), next.folder})
+					out.feeds = append(out.feeds, entry)
 				} else if name := strings.TrimSpace(title); (kind == "" || kind == "folder") && attrs["url"] == "" && name != "" && len(name) <= 200 {
 					next.folder = name
 					out.folders = append(out.folders, name)
@@ -304,7 +306,40 @@ func parseOPML(data []byte) (out opmlCatalog, _ error) {
 	return out, nil
 }
 
-func mergeOPML(ctx context.Context, db *sql.DB, catalog opmlCatalog) (opmlResult, error) {
+func parseOPMLSubscription(rawURL, title, folder string) (opmlSubscription, error) {
+	var credentials *feedCredentials
+	const invalidProtected = invalid("OPML contains an invalid protected feed. Basic Auth credentials require a valid HTTPS feed URL; nothing was imported")
+	if opmlUserinfo.MatchString(rawURL) {
+		u, err := url.Parse(rawURL)
+		if err != nil || u.User == nil || u.Scheme != "https" {
+			return opmlSubscription{}, invalidProtected
+		}
+		pass, _ := u.User.Password()
+		pair := feedCredentials{username: u.User.Username(), password: pass}
+		if !pair.valid() {
+			return opmlSubscription{}, invalidProtected
+		}
+		credentials = &pair
+		u.User = nil
+		rawURL = u.String()
+		// Some exporters copy the credential-bearing URL into title/text.
+		// Use the normal title fallback until the publisher is polled.
+		title = ""
+	}
+	u, err := feedURL(rawURL)
+	if err != nil {
+		if credentials != nil {
+			return opmlSubscription{}, invalidProtected
+		}
+		return opmlSubscription{}, nil // Count an invalid public feed as a skip.
+	}
+	if strings.TrimSpace(title) == "" || title == u.String() {
+		title = ""
+	}
+	return opmlSubscription{url: u.String(), title: clip(title, 200), folder: folder, credentials: credentials}, nil
+}
+
+func mergeOPML(ctx context.Context, db *sql.DB, catalog opmlCatalog, feedKey cipher.AEAD) (opmlResult, error) {
 	result := catalog.skips
 	err := transact(ctx, db, func(tx *sql.Tx) error {
 		folders, err := listFolders(ctx, tx)
@@ -342,6 +377,7 @@ func mergeOPML(ctx context.Context, db *sql.DB, catalog opmlCatalog) (opmlResult
 			folderIDs[name] = f.ID
 			result.FoldersAdded++
 		}
+		keyVerified := false
 		for _, entry := range catalog.feeds {
 			if urls[entry.url] {
 				result.DuplicateFeeds++
@@ -349,6 +385,12 @@ func mergeOPML(ctx context.Context, db *sql.DB, catalog opmlCatalog) (opmlResult
 			}
 			if len(feeds)+result.FeedsAdded >= catalogLimit {
 				return conflict("OPML import would exceed the feed limit; nothing was imported")
+			}
+			if entry.credentials != nil && !keyVerified {
+				if err := verifyFeedKey(ctx, tx, feedKey); err != nil {
+					return err
+				}
+				keyVerified = true
 			}
 			var folderID *int64
 			if id := folderIDs[entry.folder]; id != 0 {
@@ -358,6 +400,11 @@ func mergeOPML(ctx context.Context, db *sql.DB, catalog opmlCatalog) (opmlResult
 				entry.url, entry.title, folderID))
 			if err != nil {
 				return err
+			}
+			if entry.credentials != nil {
+				if err := insertFeedCredentials(ctx, tx, f, *entry.credentials, feedKey); err != nil {
+					return err
+				}
 			}
 			if err := f.log(ctx, tx); err != nil {
 				return err

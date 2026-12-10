@@ -75,8 +75,12 @@ other processing instructions, `xml:base`, XInclude, and external `include` or
 references are resolved. The importer never resolves DNS or fetches URLs.
 
 An outline with `xmlUrl` is a subscription; URLs use the standard feed
-validator and normalization. Explicit URL userinfo rejects the file; other
-invalid feed URLs and `rss`/`atom` outlines without one are counted as skips.
+validator and normalization. HTTPS `xmlUrl` values with `username:password@`
+use HTTP Basic Auth. The importer decodes percent-escaped userinfo, removes it
+from the stored URL, and encrypts the pair using the service feed key. Protected
+feeds use the default title rather than importing `title`/`text`, which can
+repeat the original URL. Invalid protected URLs or pairs reject the file;
+other invalid feed URLs and `rss`/`atom` outlines without one count as skips.
 A named outline without `xmlUrl` or a link URL, with no type or `type="folder"`,
 becomes a flat folder even if empty. Use nonblank `title` before `text`; trim
 folder names (1–200 UTF-8 bytes). Each subscription goes in its nearest valid
@@ -84,16 +88,17 @@ named ancestor, or the root. Unsupported or nameless outlines are counted as
 skips and do not create a folder. Same exact folder names merge; the lowest
 existing ID wins. Feed titles are stored up to 200 UTF-8 bytes. Missing titles
 and titles that equal the normalized URL use the normal feed-title fallback.
-`htmlUrl`, head metadata, authentication fields, article content, and read/star
-state are not imported. Remove tokens from feed URL paths and queries first;
-those components are not redacted and may be stored and exported.
+`htmlUrl`, head metadata, standalone authentication attributes, article content,
+and read/star state are not imported. Remove tokens from feed URL paths and
+queries first; those components are not redacted and may be stored and exported.
 
 The first valid occurrence of a normalized URL wins unless it is already
 subscribed. Duplicates leave existing feeds (and their article history, state,
 folder, title, and credentials) untouched. The response is `200` with integer
 counts `feeds_added`, `folders_added`, `duplicate_feeds`, `invalid_feeds`, and
-`unsupported_outlines`. A `400` document error or `409` catalog-limit conflict
-writes nothing, including no change events. New folders and feeds emit standard
+`unsupported_outlines`. A `400` document error, a `409` catalog-limit conflict,
+or a `503` due to a missing or unusable key for new protected feeds writes
+nothing, including no change events. New folders and feeds emit standard
 upserts in the same transaction; the normal poller picks up subscriptions later.
 
 ## Local newspaper thumbnails

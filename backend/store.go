@@ -434,6 +434,12 @@ func verifyFeedKey(ctx context.Context, tx *sql.Tx, key cipher.AEAD) error {
 	return rows.Err()
 }
 
+func insertFeedCredentials(ctx context.Context, tx *sql.Tx, f feed, credentials feedCredentials, key cipher.AEAD) error {
+	sealed := credentials.seal(key, f.ID, f.URL)
+	_, err := tx.ExecContext(ctx, `INSERT INTO feed_credentials(feed_id,sealed) VALUES(?,?)`, f.ID, sealed)
+	return err
+}
+
 func saveFeed(ctx context.Context, db *sql.DB, id int64, edit feedEdit) (f feed, err error) {
 	err = transact(ctx, db, func(tx *sql.Tx) error {
 		protectedCreate := id == 0 && edit.credentials != nil
@@ -474,8 +480,7 @@ full_text_enabled=coalesce(?,full_text_enabled) WHERE id=? RETURNING `+feedCols,
 			return err
 		}
 		if protectedCreate {
-			sealed := edit.credentials.seal(edit.feedKey, f.ID, f.URL)
-			if _, err := tx.ExecContext(ctx, `INSERT INTO feed_credentials(feed_id,sealed) VALUES(?,?)`, f.ID, sealed); err != nil {
+			if err := insertFeedCredentials(ctx, tx, f, *edit.credentials, edit.feedKey); err != nil {
 				return err
 			}
 		}

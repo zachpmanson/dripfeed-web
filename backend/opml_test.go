@@ -135,6 +135,95 @@ func TestOPMLImportMergeAndReplay(t *testing.T) {
 	}
 }
 
+func TestOPMLImportProtectedFeeds(t *testing.T) {
+	ctx := context.Background()
+	db := dbForTest(t, filepath.Join(t.TempDir(), "opml.sqlite"))
+	_, key := testKey(t)
+	api := newAPI(db, testOrigin, key)
+	const protectedURL = "https://news.example.org/private?a=1&b=2"
+	const raw = "HTTPS://fixture%2Duser:fixture%40pass%3A%26@NEWS.EXAMPLE.ORG.:443/private?a=1&amp;b=2#discard"
+	doc := `<opml><body><outline text="Imported">
+<outline xmlUrl="https://news.example.org/public"/>
+<outline xmlUrl="` + raw + `" title="` + raw + `"/>
+<outline xmlUrl="https://duplicate:ignored@news.example.org/private?a=1&amp;b=2"/>
+</outline></body></opml>`
+	want := opmlResult{FeedsAdded: 2, FoldersAdded: 1, DuplicateFeeds: 1}
+	w := opmlRequest(api, doc)
+	var got opmlResult
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got != want {
+		t.Fatalf("import: %d %s, want %+v", w.Code, w.Body, want)
+	}
+	b, err := bootstrap(ctx, db, 10)
+	if err != nil || len(b.Feeds) != 2 || len(b.Folders) != 1 {
+		t.Fatalf("bootstrap: %+v (%v)", b, err)
+	}
+	private := b.Feeds[1]
+	if private.URL != protectedURL || private.Title != "" || private.FolderID == nil || *private.FolderID != b.Folders[0].ID {
+		t.Fatalf("protected feed metadata: %+v", private)
+	}
+	wantPair := feedCredentials{username: "fixture-user", password: "fixture@pass:&"}
+	var sealed []byte
+	if err := db.QueryRow(`SELECT sealed FROM feed_credentials WHERE feed_id = ?`, private.ID).Scan(&sealed); err != nil {
+		t.Fatal(err)
+	}
+	if pair, err := openFeedCredentials(key, private.ID, protectedURL, sealed); err != nil || pair != wantPair {
+		t.Fatal("encrypted credentials did not round-trip")
+	}
+	p, err := changes(ctx, db, 0, 10)
+	if err != nil || len(p.Changes) != 3 {
+		t.Fatalf("changes: %+v (%v)", p, err)
+	}
+	for _, record := range []any{b, p, got} {
+		data, err := json.Marshal(record)
+		if err != nil || strings.Contains(string(data), "fixture") {
+			t.Fatal("credential marker in JSON or marshal failed")
+		}
+	}
+	w = opmlRequest(newAPI(db, testOrigin, nil), doc)
+	want = opmlResult{DuplicateFeeds: 3}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got != want {
+		t.Fatalf("repeat import without key: %d %s, want %+v", w.Code, w.Body, want)
+	}
+	var after []byte
+	if err := db.QueryRow(`SELECT sealed FROM feed_credentials WHERE feed_id = ?`, private.ID).Scan(&after); err != nil || string(after) != string(sealed) {
+		t.Fatal("duplicate import changed existing credentials")
+	}
+}
+
+func TestOPMLImportKeyFailureRollsBackMixedFile(t *testing.T) {
+	ctx := context.Background()
+	db := dbForTest(t, filepath.Join(t.TempDir(), "opml.sqlite"))
+	_, key := testKey(t)
+	_, wrong := testKey(t)
+	pair := feedCredentials{username: "existing", password: "fixture"}
+	if _, err := saveFeed(ctx, db, 0, feedEdit{URL: rssURL, credentials: &pair, feedKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := bootstrap(ctx, db, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const doc = `<opml><body><outline text="Folder">
+<outline xmlUrl="https://news.example.org/public"/>
+<outline xmlUrl="https://fixture-user:fixture-pass@news.example.org/private"/>
+</outline></body></opml>`
+	for name, api := range map[string]http.Handler{
+		"missing key": newAPI(db, testOrigin, nil),
+		"wrong key":   newAPI(db, testOrigin, wrong),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := opmlRequest(api, doc)
+			if w.Code != 503 || strings.Contains(w.Body.String(), "fixture") {
+				t.Fatalf("unusable key: %d %s", w.Code, w.Body)
+			}
+			after, err := bootstrap(ctx, db, 0)
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("unusable key changed the catalog or cursor: %+v (%v)", after, err)
+			}
+		})
+	}
+}
+
 func TestOPMLAttributeWhitespaceAndLiteralReferences(t *testing.T) {
 	const document = `<opml><head><title><![CDATA[&#xD800; &#0;]]>&amp;#xD800;</title></head><body>
 <!-- &#xD800; &#0; -->` +
@@ -189,7 +278,10 @@ func TestOPMLImportRejectsBadDocumentsWithoutWriting(t *testing.T) {
 		{"link", prefix + `<outline type="link" url="https://fixture.example.org/"/>` + suffix},
 		{"xinclude", `<opml><head xmlns:x="http://www.w3.org/2001/XInclude"><x:include/></head><body/></opml>`},
 		{"xml base", prefix + `<outline xml:base="https://fixture.example.org/"/>` + suffix},
-		{"userinfo", prefix + `<outline xmlUrl="https://fixture-user:fixture-password@fixture.example.org/feed"/>` + suffix},
+		{"userinfo over HTTP", prefix + `<outline xmlUrl="http://fixture-user:fixture-password@fixture.example.org/feed"/>` + suffix},
+		{"userinfo control character", prefix + `<outline xmlUrl="https://fixture-user:fixture%0Apassword@fixture.example.org/feed"/>` + suffix},
+		{"userinfo escaped colon in username", prefix + `<outline xmlUrl="https://fixture%3Auser:fixture-password@fixture.example.org/feed"/>` + suffix},
+		{"userinfo blank username", prefix + `<outline xmlUrl="https://:fixture-password@fixture.example.org/feed"/>` + suffix},
 		{"userinfo over URL limit", prefix + `<outline xmlUrl="https://fixture-user:fixture-password@fixture.example.org/` + strings.Repeat("x", maxFeedURL) + `"/>` + suffix},
 		{"userinfo with invalid port", prefix + `<outline xmlUrl="https://fixture-user:fixture-password@fixture.example.org:invalid/feed"/>` + suffix},
 		{"userinfo with invalid path", prefix + `<outline xmlUrl="https://fixture-user:fixture-password@fixture.example.org/%ZZ"/>` + suffix},

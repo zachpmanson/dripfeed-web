@@ -175,7 +175,7 @@ func apiWithMedia(db *sql.DB, origin string, feedKey cipher.AEAD, fetchHTML, fet
 	register("POST /api/v1/feeds", 201, feedWrite)
 	register("PATCH /api/v1/feeds/{id}", 200, feedWrite)
 	register("DELETE /api/v1/feeds/{id}", 204, remove(db, deleteFeed))
-	register("POST /api/v1/import/opml", 200, opmlImport(db))
+	register("POST /api/v1/import/opml", 200, opmlImport(db, feedKey))
 	register("POST /api/v1/feeds/{id}/read", 204, func(w http.ResponseWriter, r *http.Request) (any, error) {
 		id, err := optionalPathID(r)
 		if err != nil {

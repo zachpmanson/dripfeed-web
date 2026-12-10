@@ -79,8 +79,9 @@ export function OpmlImport({ mutate, isOpen }: { mutate: RunMutation; isOpen: ()
         OPML file
       </label>
       <p id={hintId} className="m-0 text-xs text-app-muted">
-        Merges subscriptions and folders only. Remove secret tokens from feed URLs before importing.
-        No articles, read/star state, or passwords are imported. Maximum 1 MiB.
+        Merges subscriptions and folders, including Basic Auth credentials embedded in HTTPS feed
+        URLs. Remove secret tokens from URL paths and queries before importing. No articles or
+        read/star state are imported. Maximum 1 MiB.
       </p>
       <input
         id={fileId}
