@@ -103,11 +103,8 @@ func (p poller) pollPrivate(ctx context.Context, f pendingFeed, sealed []byte) (
 		return fetched{}, errFeedKeyUnavailable
 	}
 	response, err := p.fetchPrivate(ctx, f.URL, credentials)
-	if errors.Is(err, errFeedAuthRejected) {
-		return fetched{}, errFeedAuthRejected
-	}
 	if err != nil {
-		return fetched{PollNotBefore: response.PollNotBefore}, errors.New("private feed request failed")
+		return fetched{PollNotBefore: response.PollNotBefore}, privatePollError(err)
 	}
 	response.Validators = validators{}
 	if response.URL != nil {
@@ -118,6 +115,24 @@ func (p poller) pollPrivate(ctx context.Context, f pendingFeed, sealed []byte) (
 		response.URL = &base
 	}
 	return response, nil
+}
+
+// Only fixed messages and numeric HTTP statuses can reach the feed record.
+// Discard even the outer message of a recognized wrapped error.
+func privatePollError(err error) error {
+	for _, safe := range []error{
+		errFeedAuthRejected, errPrivateRedirect, errFeedRedirects, errFeedEncoding,
+		errFeedBodyTooLarge, errFeedDNS, errFeedAddress, errFeedConnect, errFeedTLS, errFeedTimeout,
+	} {
+		if errors.Is(err, safe) {
+			return safe
+		}
+	}
+	var status feedHTTPStatus
+	if errors.As(err, &status) && status >= 100 && status <= 599 {
+		return status
+	}
+	return errors.New("private feed request failed")
 }
 
 // Use only the RSS channel's declared image, not a logo inferred from

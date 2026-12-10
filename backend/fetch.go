@@ -21,7 +21,22 @@ const (
 	maxFeedBody = 2 << 20
 )
 
-var errFeedURLUserinfo = errors.New("expected an HTTP(S) feed URL without credentials")
+var (
+	errFeedURLUserinfo  = errors.New("expected an HTTP(S) feed URL without credentials")
+	errFeedRedirects    = errors.New("too many feed redirects")
+	errPrivateRedirect  = errors.New("private feed redirected outside its HTTPS origin")
+	errFeedEncoding     = errors.New("feed used an unsupported content encoding")
+	errFeedBodyTooLarge = errors.New("response body exceeds byte limit")
+	errFeedDNS          = errors.New("feed DNS lookup failed or returned too many addresses")
+	errFeedAddress      = errors.New("feed DNS includes a non-public address")
+	errFeedConnect      = errors.New("could not connect to public feed address")
+	errFeedTLS          = errors.New("feed TLS certificate verification failed")
+	errFeedTimeout      = errors.New("feed request timed out")
+)
+
+type feedHTTPStatus int
+
+func (s feedHTTPStatus) Error() string { return fmt.Sprintf("feed returned HTTP %d", s) }
 
 func feedURL(raw string) (*url.URL, error) {
 	if raw == "" || len(raw) > maxFeedURL {
@@ -145,12 +160,12 @@ func publicDial(lookup resolver, connect connector) connector {
 			// dial below receives only a checked literal, never a second DNS lookup.
 			ips, err = lookup(ctx, "ip", host+".")
 			if err != nil || len(ips) == 0 || len(ips) > 32 {
-				return nil, errors.New("feed DNS lookup failed or returned too many addresses")
+				return nil, errFeedDNS
 			}
 		}
 		for _, ip := range ips {
 			if !publicIP(ip) {
-				return nil, errors.New("feed DNS includes a non-public address")
+				return nil, errFeedAddress
 			}
 		}
 		for _, ip := range ips[:min(4, len(ips))] {
@@ -164,7 +179,7 @@ func publicDial(lookup resolver, connect connector) connector {
 				return conn, nil
 			}
 		}
-		return nil, errors.New("could not connect to public feed address")
+		return nil, errFeedConnect
 	}
 }
 
@@ -287,14 +302,14 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 		Timeout:   profile.timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 3 {
-				return errors.New("too many feed redirects")
+				return errFeedRedirects
 			}
 			u, err := validate(req.URL.String())
 			if err != nil {
 				return err
 			}
 			if credentials != nil && (u.Scheme != "https" || u.Host != via[0].URL.Host) {
-				return errors.New("private feed redirected outside its HTTPS origin")
+				return errPrivateRedirect
 			}
 			if via[len(via)-1].URL.Scheme == "https" && u.Scheme != "https" {
 				return errors.New("feed redirected from HTTPS to HTTP")
@@ -331,6 +346,27 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 			return fetched{}, errImageBusy
 		}
 		if err != nil {
+			if credentials != nil {
+				var dns *net.DNSError
+				var cert *tls.CertificateVerificationError
+				var network net.Error
+				switch {
+				case errors.Is(err, errPrivateRedirect):
+					return fetched{}, errPrivateRedirect
+				case errors.Is(err, errFeedRedirects):
+					return fetched{}, errFeedRedirects
+				case errors.As(err, &network) && network.Timeout():
+					return fetched{}, errFeedTimeout
+				case errors.Is(err, errFeedDNS), errors.As(err, &dns):
+					return fetched{}, errFeedDNS
+				case errors.Is(err, errFeedAddress):
+					return fetched{}, errFeedAddress
+				case errors.Is(err, errFeedConnect):
+					return fetched{}, errFeedConnect
+				case errors.As(err, &cert):
+					return fetched{}, errFeedTLS
+				}
+			}
 			return fetched{}, errors.New("feed request failed (network, timeout, or URL policy)")
 		}
 		defer resp.Body.Close()
@@ -355,10 +391,10 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 			if credentials != nil && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 				return fetched{}, errFeedAuthRejected
 			}
-			return fetched{PollNotBefore: result.PollNotBefore}, fmt.Errorf("feed returned HTTP %d", resp.StatusCode)
+			return fetched{PollNotBefore: result.PollNotBefore}, feedHTTPStatus(resp.StatusCode)
 		}
 		if enc := resp.Header.Values("Content-Encoding"); len(enc) > 0 && (len(enc) != 1 || !strings.EqualFold(enc[0], "identity")) {
-			return fetched{}, errors.New("feed used an unsupported content encoding")
+			return fetched{}, errFeedEncoding
 		}
 		if !isFeed {
 			kind := resp.Header.Get("Content-Type")
@@ -372,7 +408,7 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 			result.ContentType = resp.Header.Get("Content-Type")
 		}
 		if resp.ContentLength > int64(profile.maxBody) {
-			return fetched{}, errors.New("response body exceeds byte limit")
+			return fetched{}, errFeedBodyTooLarge
 		}
 		if profile.wholeHTTPS {
 			if len(resp.Header.Values("Content-Range")) != 0 || resp.Uncompressed {
@@ -389,7 +425,7 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 			return fetched{}, errors.New("could not read feed body")
 		}
 		if len(result.Body) > profile.maxBody {
-			return fetched{}, errors.New("response body exceeds byte limit")
+			return fetched{}, errFeedBodyTooLarge
 		}
 		return result, nil
 	}

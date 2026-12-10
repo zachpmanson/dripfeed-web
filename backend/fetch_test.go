@@ -293,16 +293,17 @@ func TestPrivateFeedTLSAndRedirectScope(t *testing.T) {
 		name, start, location                   string
 		wantDNS, wantHTTP                       int32
 		wantOK, authRejected, untrusted, rebind bool
+		diagnostic                              error
 	}{
 		{name: "relative path", start: "/start", location: "../rss?edition=2", wantDNS: 2, wantHTTP: 2, wantOK: true},
 		{name: "normalized same origin", start: "/start", location: "https://NEWS.EXAMPLE.ORG.:443/rss?edition=2", wantDNS: 2, wantHTTP: 2, wantOK: true},
-		{name: "foreign host", start: "/start", location: "https://other.example.org/rss", wantDNS: 1, wantHTTP: 1},
+		{name: "foreign host", start: "/start", location: "https://other.example.org/rss", wantDNS: 1, wantHTTP: 1, diagnostic: errPrivateRedirect},
 		{name: "subdomain", start: "/start", location: "https://sub.news.example.org/rss", wantDNS: 1, wantHTTP: 1},
 		{name: "nonstandard port", start: "/start", location: "https://news.example.org:8443/rss", wantDNS: 1, wantHTTP: 1},
 		{name: "downgrade", start: "/start", location: "http://news.example.org/rss", wantDNS: 1, wantHTTP: 1},
 		{name: "redirect with userinfo", start: "/start", location: "https://other:pair@news.example.org/rss", wantDNS: 1, wantHTTP: 1},
-		{name: "rebinding rechecked", start: "/start", location: "/rss", wantDNS: 2, wantHTTP: 1, rebind: true},
-		{name: "untrusted TLS", start: "/start", wantDNS: 1, untrusted: true},
+		{name: "rebinding rechecked", start: "/start", location: "/rss", wantDNS: 2, wantHTTP: 1, rebind: true, diagnostic: errFeedAddress},
+		{name: "untrusted TLS", start: "/start", wantDNS: 1, untrusted: true, diagnostic: errFeedTLS},
 		{name: "wrong TLS hostname", start: "/start", wantDNS: 1},
 		{name: "private rejected", start: "/challenge", wantDNS: 1, wantHTTP: 1, authRejected: true},
 	} {
@@ -371,6 +372,9 @@ func TestPrivateFeedTLSAndRedirectScope(t *testing.T) {
 				}
 			} else if err == nil || len(got.Body) != 0 || strings.Contains(err.Error(), testFeedUser) || errors.Is(err, errFeedAuthRejected) != tc.authRejected {
 				t.Fatal("expected fixed error and no body")
+			}
+			if tc.diagnostic != nil && err != tc.diagnostic {
+				t.Fatalf("unexpected sanitized diagnostic: %v", err)
 			}
 			if dns.Load() != tc.wantDNS || requests.Load() != tc.wantHTTP {
 				t.Fatalf("got %d DNS queries and %d HTTP requests", dns.Load(), requests.Load())

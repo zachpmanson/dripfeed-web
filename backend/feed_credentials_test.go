@@ -297,6 +297,8 @@ func TestFeedCredentialsMigrationRestartAndArtifacts(t *testing.T) {
 				return fetched{}, fmt.Errorf("upstream challenge %s: %w", testFeedPass, errFeedAuthRejected)
 			case 2:
 				return fetched{}, fmt.Errorf("upstream error %s", testFeedUser)
+			case 3:
+				return fetched{}, fmt.Errorf("upstream error %s: %w", testFeedPass, feedHTTPStatus(429))
 			default:
 				u, _ := url.Parse(raw)
 				return fetched{Body: []byte(rssFixture), URL: u, Validators: validators{ETag: testFeedPass}}, nil
@@ -329,7 +331,8 @@ func TestFeedCredentialsMigrationRestartAndArtifacts(t *testing.T) {
 	}
 	checkPoll(errFeedAuthRejected.Error(), 4*time.Minute, 2, 1)
 	checkPoll("private feed request failed", 8*time.Minute, 2, 2)
-	checkPoll("", pollInterval, 2, 3)
+	checkPoll("feed returned HTTP 429", 16*time.Minute, 2, 3)
+	checkPoll("", pollInterval, 2, 4)
 	for _, route := range []string{"/feeds", "/bootstrap", "/changes?after=0", "/articles", "/articles/4"} {
 		result := serveFixture(t, api, "GET", route, "", 200)
 		assertAbsent(result.Body.String(), route)
