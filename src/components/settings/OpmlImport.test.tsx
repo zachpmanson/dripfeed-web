@@ -59,8 +59,10 @@ const pressImport = () => {
   input().form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
 }
 const file = () => new File(['<opml><body/></opml>'], 'fixture.opml')
-const pick = (chosen: File) =>
+const pick = (chosen: File) => {
   Object.defineProperty(input(), 'files', { value: [chosen], configurable: true })
+  input().dispatchEvent(new Event('change', { bubbles: true }))
+}
 
 it('does not submit on file picking/cancel and announces counts after the mirror mutation', async () => {
   const upload = vi.spyOn(api, 'importOpml').mockResolvedValue(result)
@@ -70,14 +72,24 @@ it('does not submit on file picking/cancel and announces counts after the mirror
     synced = true
   })
   await act(async () => show(mutate))
-  const description = document.getElementById(input().getAttribute('aria-describedby')!)
-  expect(input().labels?.[0]?.textContent).toContain('OPML file')
-  expect(description?.textContent).toContain('Remove secret tokens')
+  const choose = Array.from(input().form!.querySelectorAll('button')).find(
+    (button) => button.textContent === 'Choose OPML file',
+  )!
+  const [hintId, selectionId] = choose.getAttribute('aria-describedby')!.split(' ')
+  const selection = document.getElementById(selectionId)!
+  const submit = input().form!.querySelector<HTMLButtonElement>('button[type="submit"]')!
+  expect(document.getElementById(hintId)?.textContent).toContain('Remove secret tokens')
+  expect(selection.textContent).toBe('No file selected')
+  expect(submit.disabled).toBe(true)
+  const browse = vi.spyOn(input(), 'click')
+  await act(async () => choose.click())
+  expect(browse).toHaveBeenCalledOnce()
   await act(async () => input().dispatchEvent(new Event('cancel', { bubbles: true })))
   expect(upload).not.toHaveBeenCalled()
   const chosen = file()
-  pick(chosen)
-  await act(async () => input().dispatchEvent(new Event('change', { bubbles: true })))
+  await act(async () => pick(chosen))
+  expect(selection.textContent).toBe(chosen.name)
+  expect(submit.disabled).toBe(false)
   expect(upload).not.toHaveBeenCalled()
   await act(async () => {
     pressImport()
@@ -96,11 +108,13 @@ it('displays a bounded-file error locally and a rejected-import error accessibly
     await write()
   }
   await act(async () => show(mutate))
-  pick(new File([new Uint8Array((1 << 20) + 1)], 'large.opml'))
-  await act(async () => pressImport())
+  await act(async () => pick(new File([new Uint8Array((1 << 20) + 1)], 'large.opml')))
   expect(upload).not.toHaveBeenCalled()
+  expect(input().form!.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(
+    true,
+  )
   expect(document.querySelector('[role="alert"]')?.textContent).toContain('at most 1 MiB')
-  pick(file())
+  await act(async () => pick(file()))
   await act(async () => pressImport())
   expect(upload).toHaveBeenCalledOnce()
   expect(document.querySelector('[role="alert"]')?.textContent).toBe(
@@ -119,7 +133,7 @@ it.each(['close', 'read-only'])('cancels a queued upload on %s', async (mode) =>
     await write()
   }
   await act(async () => show(mutate, () => root.render(null)))
-  pick(file())
+  await act(async () => pick(file()))
   await act(async () => pressImport())
   expect(document.querySelector('[role="status"]')?.textContent).toBe('Importing OPML…')
   if (mode === 'close') {
@@ -149,7 +163,7 @@ it('does not interrupt mirror refresh or show stale success after closing during
     refresh()
   }
   await act(async () => show(mutate, () => root.render(null)))
-  pick(file())
+  await act(async () => pick(file()))
   await act(async () => pressImport())
   expect(upload).toHaveBeenCalledOnce()
   await act(async () =>

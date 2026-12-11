@@ -7,11 +7,12 @@ const maxFileBytes = 1 << 20
 const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`
 
 export function OpmlImport({ mutate, isOpen }: { mutate: RunMutation; isOpen: () => boolean }) {
-  const fileId = useId()
   const hintId = useId()
+  const selectionId = useId()
   const input = useRef<HTMLInputElement>(null)
   const mounted = useRef(false)
   const pending = useRef(false)
+  const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
@@ -26,16 +27,10 @@ export function OpmlImport({ mutate, isOpen }: { mutate: RunMutation; isOpen: ()
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const owns = () => mounted.current && isOpen()
-    if (!owns() || pending.current) return
-    const file = input.current?.files?.[0]
-    if (!file || !input.current) return
+    if (!owns() || pending.current || !file || !input.current) return
     input.current.value = ''
-    setStatus('')
+    setFile(null)
     setError('')
-    if (file.size === 0 || file.size > maxFileBytes) {
-      setError('Choose a non-empty OPML file of at most 1 MiB.')
-      return
-    }
     pending.current = true
     setBusy(true)
     setStatus('Importing OPML…')
@@ -75,25 +70,55 @@ export function OpmlImport({ mutate, isOpen }: { mutate: RunMutation; isOpen: ()
 
   return (
     <form onSubmit={submit} className="flex min-w-0 flex-col items-start gap-2">
-      <label htmlFor={fileId} className="setting-label">
-        OPML file
-      </label>
+      <p className="setting-label m-0">Import subscriptions</p>
       <p id={hintId} className="m-0 text-xs text-app-muted">
         Merges subscriptions and folders, including Basic Auth credentials embedded in HTTPS feed
         URLs. Remove secret tokens from URL paths and queries before importing. No articles or
         read/star state are imported. Maximum 1 MiB.
       </p>
       <input
-        id={fileId}
         ref={input}
         type="file"
         accept=".opml,.xml,text/x-opml,text/xml,application/xml"
-        aria-describedby={hintId}
-        className="w-full min-w-0 text-sm"
-        required
+        hidden
         disabled={busy}
+        onChange={(event) => {
+          const chosen = event.currentTarget.files?.[0]
+          if (!chosen) return
+          setStatus('')
+          if (chosen.size === 0 || chosen.size > maxFileBytes) {
+            event.currentTarget.value = ''
+            setFile(null)
+            setError('Choose a non-empty OPML file of at most 1 MiB.')
+            return
+          }
+          setError('')
+          setFile(chosen)
+        }}
       />
-      <button type="submit" disabled={busy}>
+      <div className="flex w-full min-w-0 flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="min-h-9 shrink-0 disabled:cursor-not-allowed disabled:opacity-50"
+          aria-describedby={`${hintId} ${selectionId}`}
+          disabled={busy}
+          onClick={() => input.current?.click()}
+        >
+          Choose OPML file
+        </button>
+        <span
+          id={selectionId}
+          aria-live="polite"
+          className="min-w-0 text-sm break-all text-app-muted"
+        >
+          {file?.name ?? 'No file selected'}
+        </span>
+      </div>
+      <button
+        type="submit"
+        className="min-h-9 disabled:cursor-not-allowed disabled:opacity-50"
+        disabled={busy || !file}
+      >
         Import OPML
       </button>
       <div role="status" className="text-sm">
