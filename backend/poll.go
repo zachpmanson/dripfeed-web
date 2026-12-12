@@ -374,7 +374,7 @@ RETURNING `+articleReturning, feedID, itemKey, clip(item.Title, 512), link, publ
 	return a.log(ctx, tx)
 }
 
-// Only look at enclosure fields, not the parser's inferred Item.Image.
+// Only look at explicit media declarations, not the parser's inferred Item.Image.
 func itemMedia(item *gofeed.Item, base *url.URL) (imageURL, attachment string) {
 	consider := func(raw, declared, medium string) {
 		kind, _, _ := mime.ParseMediaType(declared)
@@ -402,7 +402,42 @@ func itemMedia(item *gofeed.Item, base *url.URL) (imageURL, attachment string) {
 	for _, group := range media["group"] {
 		considerMedia(group.Children["content"])
 	}
+	if imageURL == "" {
+		imageURL = mediaThumbnailImageURL(media, base)
+	}
 	return
+}
+
+func mediaThumbnailImageURL(media map[string][]ext.Extension, base *url.URL) string {
+	firstValid := func(thumbnails []ext.Extension) string {
+		for _, thumbnail := range thumbnails {
+			if u := thumbnailOnlyImageURL(thumbnail.Attrs["url"], base); u != "" {
+				return u
+			}
+		}
+		return ""
+	}
+	// gofeed buckets children by local name; order is retained within each slice.
+	inScope := func(children map[string][]ext.Extension) string {
+		if u := firstValid(children["thumbnail"]); u != "" {
+			return u
+		}
+		for _, content := range children["content"] {
+			if u := firstValid(content.Children["thumbnail"]); u != "" {
+				return u
+			}
+		}
+		return ""
+	}
+	if u := inScope(media); u != "" {
+		return u
+	}
+	for _, group := range media["group"] {
+		if u := inScope(group.Children); u != "" {
+			return u
+		}
+	}
+	return ""
 }
 
 func articleURL(raw string, base *url.URL) string {

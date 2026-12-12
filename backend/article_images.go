@@ -58,6 +58,29 @@ func rasterURL(raw string, base *url.URL) string {
 	return u.String()
 }
 
+// articles.image_url is empty, a validated HTTP(S) reader enclosure URL,
+// or this reserved prefix followed by a validated HTTP(S) thumbnail-only URL.
+// A tagged value is not itself fetchable, including by older binaries.
+const thumbnailOnlyPrefix = "thumbnail:"
+
+func thumbnailOnlyImageURL(raw string, base *url.URL) string {
+	if u := rasterURL(raw, base); u != "" {
+		return thumbnailOnlyPrefix + u
+	}
+	return ""
+}
+
+func newspaperImageURL(stored string) string {
+	return strings.TrimPrefix(stored, thumbnailOnlyPrefix)
+}
+
+func readerEnclosureURL(stored string) string {
+	if strings.HasPrefix(stored, thumbnailOnlyPrefix) {
+		return ""
+	}
+	return stored
+}
+
 func fetchRaster(ctx context.Context, fetch fetcher, raw string, p rasterProfile, output int) (raster, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
@@ -209,7 +232,7 @@ func (s *articleImageService) get(ctx context.Context, id int64, extracted bool)
 		}
 		enclosure = ""
 	}
-	result, err := markImages(work, s.fetch, source, enclosure)
+	result, err := markImages(work, s.fetch, source, readerEnclosureURL(enclosure))
 	if err != nil {
 		return imageResult{}, err
 	}

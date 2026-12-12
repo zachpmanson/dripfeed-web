@@ -28,6 +28,98 @@ func thumbnailRequest(id int) *http.Request {
 	return r
 }
 
+func TestMediaRSSThumbnailIngestion(t *testing.T) {
+	ctx := context.Background()
+	db := dbForTest(t, filepath.Join(t.TempDir(), "media-thumbnail.sqlite"))
+	const baseURL = "https://publisher.example.org/final/feed.xml"
+	const dir = "https://publisher.example.org/final/"
+	const media = `xmlns:mr="http://search.yahoo.com/mrss/" xmlns:other="urn:other"`
+	base, _ := url.Parse(baseURL)
+	for i, tc := range []struct {
+		name, declarations, image, attachment string
+		atom                                  bool
+	}{
+		{
+			name: "first valid item thumbnail",
+			declarations: `<other:thumbnail url="foreign.jpg"/>
+				<mr:group><mr:thumbnail url="group.jpg"/></mr:group>
+				<mr:thumbnail/><mr:thumbnail url=" "/><mr:thumbnail url="javascript:invalid"/>
+				<mr:thumbnail url="https://user:secret@publisher.example.org/denied.jpg"/>
+				<mr:thumbnail url="http://127.0.0.1/not-public.png"/>
+				<mr:thumbnail url="art/first.jpg#fragment"/><mr:thumbnail url="second.jpg"/>`,
+			image: "thumbnail:" + dir + "art/first.jpg",
+		},
+		{
+			name: "direct content thumbnail preserves video",
+			declarations: `<mr:content url="movie.mp4" type="video/mp4">
+				<mr:thumbnail url="data:image/png,invalid"/><mr:thumbnail url="poster.jpg"/>
+			</mr:content><mr:group><mr:thumbnail url="group.jpg"/></mr:group>`,
+			image: "thumbnail:" + dir + "poster.jpg", attachment: dir + "movie.mp4",
+		},
+		{
+			name: "group thumbnail precedes nested content in the same group",
+			declarations: `<mr:group><mr:content><mr:thumbnail url="nested.jpg"/></mr:content>
+				<mr:thumbnail url="group.jpg"/><mr:thumbnail url="later.jpg"/></mr:group>`,
+			image: "thumbnail:" + dir + "group.jpg",
+		},
+		{
+			name: "group content thumbnail without eligible content image",
+			declarations: `<mr:group><mr:thumbnail url="http://localhost/invalid"/>
+				<mr:content url="art.gif" type="image/gif"><mr:thumbnail url="group-poster.png"/></mr:content>
+			</mr:group><mr:group><mr:thumbnail url="later.jpg"/></mr:group>`,
+			image: "thumbnail:" + dir + "group-poster.png",
+		},
+		{
+			name: "image enclosure wins without changing audio priority",
+			declarations: `<mr:thumbnail url="poster.jpg"/>
+				<enclosure type="image/png" url="enclosure.png"/><enclosure type="audio/mpeg" url="track.mp3"/>
+				<mr:content medium="image" url="direct.jpg"/><mr:content type="video/mp4" url="movie.mp4"/>`,
+			image: dir + "enclosure.png", attachment: dir + "track.mp3",
+		},
+		{
+			name: "image content wins even in a later group",
+			declarations: `<mr:thumbnail url="poster.jpg"/><mr:group><mr:thumbnail url="group.jpg"/></mr:group>
+				<mr:group><mr:content medium="image" url="group-content.jpg"/></mr:group>`,
+			image: dir + "group-content.jpg",
+		},
+		{
+			name: "no valid thumbnail",
+			declarations: `<thumbnail url="not-media.jpg"/><other:thumbnail url="foreign.jpg"/>
+				<mr:thumbnail url="http://publisher.example.org:8080/invalid"/>`,
+		},
+		{
+			name:         "atom Media RSS extension",
+			declarations: `<mr:thumbnail url="atom.png"/>`,
+			image:        "thumbnail:" + dir + "atom.png", atom: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			feed, err := saveFeed(ctx, db, 0, feedEdit{URL: fmt.Sprintf("%s?fixture=%d", baseURL, i)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := `<rss version="2.0" ` + media + `><channel><item><guid>fixture</guid>` + tc.declarations + `</item></channel></rss>`
+			if tc.atom {
+				body = `<feed xmlns="http://www.w3.org/2005/Atom" ` + media + `><entry><id>fixture</id>` + tc.declarations + `</entry></feed>`
+			}
+			parsed, err := parseFeed([]byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := (poller{db: db, now: time.Now}).record(ctx, feed.ID, fetched{URL: base}, parsed, nil); err != nil {
+				t.Fatal(err)
+			}
+			var image, attachment string
+			if err := db.QueryRow(`SELECT image_url,attachment_url FROM articles WHERE feed_id=?`, feed.ID).Scan(&image, &attachment); err != nil {
+				t.Fatal(err)
+			}
+			if image != tc.image || attachment != tc.attachment {
+				t.Fatalf("got image %q and attachment %q, want %q and %q", image, attachment, tc.image, tc.attachment)
+			}
+		})
+	}
+}
+
 func TestArticleThumbnailMetadataAndRoute(t *testing.T) {
 	ctx := context.Background()
 	db := dbForTest(t, filepath.Join(t.TempDir(), "thumbnail.sqlite"))
@@ -37,12 +129,9 @@ func TestArticleThumbnailMetadataAndRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, file := range []string{"media-rss.xml", "media-atom.xml"} {
-		xml, err := os.ReadFile(filepath.Join("testdata", file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		parsed, err := parseFeed(xml)
+	record := func(body []byte) {
+		t.Helper()
+		parsed, err := parseFeed(body)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,12 +139,25 @@ func TestArticleThumbnailMetadataAndRoute(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// No enclosure: the route must not inspect this article's only image.
-	if _, err := db.Exec(`INSERT INTO articles(feed_id,item_key,title,url,content) VALUES (1,'inline-only','Inline','','<img src="https://publisher.example.org/inline-only.png">')`); err != nil {
-		t.Fatal(err)
+	for _, file := range []string{"media-rss.xml", "media-atom.xml"} {
+		body, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		record(body)
 	}
+	// Neither the original article's inline image nor the later declaration
+	// on the same GUID should make the old article eligible.
+	record([]byte(`<rss><channel><item><guid>inline-only</guid><title>Inline</title>
+		<description><![CDATA[<img src="inline-only.png">]]></description></item></channel></rss>`))
+	record([]byte(`<rss xmlns:mr="http://search.yahoo.com/mrss/"><channel>
+		<item><guid>poster</guid><title>Poster</title><description><![CDATA[<p>Poster excerpt</p>]]></description>
+			<mr:thumbnail url="art/poster.png"/></item>
+		<item><guid>inline-only</guid><title>Not new</title><mr:thumbnail url="art/ignored-old.png"/></item>
+	</channel></rss>`))
 	const enclosure = "https://publisher.example.org/final/inline.png"
 	const missing = "https://publisher.example.org/final/art/attachment.jpg"
+	const poster = "https://publisher.example.org/final/art/poster.png"
 	var loads []string
 	data := fixtureRaster(t, 512, 256, "image/png")
 	fetch := func(_ context.Context, raw string, v validators) (fetched, error) {
@@ -63,32 +165,58 @@ func TestArticleThumbnailMetadataAndRoute(t *testing.T) {
 		if v != (validators{}) {
 			t.Fatalf("unexpected validators: %+v", v)
 		}
-		if raw != enclosure {
+		if raw != enclosure && raw != poster {
 			return fetched{}, errors.New("synthetic upstream failure: " + raw)
 		}
 		return fetched{ContentType: "image/png", Body: append(bytes.Clone(data), "publisher-trailer"...)}, nil
 	}
-	api := apiWithMedia(db, thumbnailOrigin, nil, nil, nil, nil, nil, fetch)
+	readerFetch := func(_ context.Context, raw string, _ validators) (fetched, error) {
+		t.Errorf("thumbnail-only article triggered reader image fetch: %s", raw)
+		return fetched{ContentType: "image/png", Body: data}, nil
+	}
+	api := apiWithMedia(db, thumbnailOrigin, nil, nil, readerFetch, nil, nil, fetch)
 	serve := func(r *http.Request) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		api.ServeHTTP(w, r)
 		return w
 	}
-	for _, path := range []string{"/bootstrap", "/articles", "/changes"} {
+	for _, path := range []string{"/bootstrap?recent=6", "/articles", "/changes"} {
 		w := serve(httptest.NewRequest("GET", thumbnailOrigin+"/api/v1"+path, nil))
 		body := w.Body.String()
-		if w.Code != 200 || strings.Count(body, `"has_thumbnail":true`) != 4 ||
+		if w.Code != 200 || strings.Count(body, `"has_thumbnail":true`) != 5 ||
 			strings.Contains(body, "inline.png") || strings.Contains(body, "attachment.jpg") ||
-			strings.Contains(body, "image_url") || strings.Contains(body, "ignore.png") {
+			strings.Contains(body, "image_url") || strings.Contains(body, "ignore.png") ||
+			strings.Contains(body, "poster.png") || strings.Contains(body, "ignored-old.png") || strings.Contains(body, "thumbnail:") ||
+			strings.Count(body, `"title":"Inline"`) != 1 || strings.Contains(body, `"title":"Not new"`) {
 			t.Fatalf("unexpected %s metadata: %d %s", path, w.Code, body)
 		}
 	}
-	patch := httptest.NewRequest("PATCH", thumbnailOrigin+"/api/v1/articles/3", strings.NewReader(`{"starred":true}`))
+	for _, tc := range []struct {
+		id           int
+		title        string
+		hasThumbnail bool
+	}{{5, "Inline", false}, {6, "Poster", true}} {
+		w := serve(httptest.NewRequest("GET", fmt.Sprintf("%s/api/v1/articles/%d", thumbnailOrigin, tc.id), nil))
+		var detail articleDetail
+		if err := json.Unmarshal(w.Body.Bytes(), &detail); err != nil || w.Code != 200 || detail.HasThumbnail != tc.hasThumbnail || detail.Title != tc.title ||
+			strings.Contains(w.Body.String(), "poster.png") || strings.Contains(w.Body.String(), "thumbnail:") {
+			t.Fatalf("unexpected detail metadata: %d %s", w.Code, w.Body)
+		}
+	}
+	patch := httptest.NewRequest("PATCH", thumbnailOrigin+"/api/v1/articles/6", strings.NewReader(`{"starred":true}`))
 	patch.Header.Set("Content-Type", "application/json")
 	patched := serve(patch)
 	var a article
-	if err := json.Unmarshal(patched.Body.Bytes(), &a); err != nil || patched.Code != 200 || !a.HasThumbnail || !a.Starred || a.Excerpt != "RSS excerpt" || strings.Contains(patched.Body.String(), "inline.png") {
+	if err := json.Unmarshal(patched.Body.Bytes(), &a); err != nil || patched.Code != 200 || !a.HasThumbnail || !a.Starred || a.Excerpt != "Poster excerpt" ||
+		strings.Contains(patched.Body.String(), "poster.png") || strings.Contains(patched.Body.String(), "thumbnail:") {
 		t.Fatalf("PATCH lost metadata or leaked candidate: %d %s", patched.Code, patched.Body)
+	}
+	reader := httptest.NewRequest("POST", thumbnailOrigin+"/api/v1/articles/6/images", strings.NewReader(`{"fulltext":false}`))
+	reader.Header.Set("Content-Type", "application/json")
+	rendered := serve(reader)
+	var result imageResult
+	if err := json.Unmarshal(rendered.Body.Bytes(), &result); err != nil || rendered.Code != 200 || len(result.Images) != 0 || result.HTML != "<p>Poster excerpt</p>" {
+		t.Fatalf("thumbnail-only candidate changed reader content: %d %s", rendered.Code, rendered.Body)
 	}
 	for _, tc := range []struct {
 		name   string
@@ -125,22 +253,24 @@ func TestArticleThumbnailMetadataAndRoute(t *testing.T) {
 		t.Fatalf("non-local origin or rejected request triggered work: %d %v", w.Code, loads)
 	}
 	for range 2 {
-		r := thumbnailRequest(3)
-		r.Header.Del("Sec-Fetch-Site")
-		r.Header.Set("Origin", thumbnailOrigin)
-		w := serve(r)
-		shape, err := png.DecodeConfig(bytes.NewReader(w.Body.Bytes()))
-		if w.Code != 200 || err != nil || shape.Width != 256 || shape.Height != 128 || w.Body.Len() > 48<<10 ||
-			bytes.Contains(w.Body.Bytes(), []byte("publisher-trailer")) || w.Header().Get("Content-Type") != "image/png" ||
-			w.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" || w.Header().Get("Cache-Control") != "no-store" ||
-			w.Header().Get("X-Content-Type-Options") != "nosniff" {
-			t.Fatalf("unexpected generated thumbnail %d %+v %v %v", w.Code, shape, err, w.Header())
+		for _, id := range []int{3, 6} {
+			r := thumbnailRequest(id)
+			r.Header.Del("Sec-Fetch-Site")
+			r.Header.Set("Origin", thumbnailOrigin)
+			w := serve(r)
+			shape, err := png.DecodeConfig(bytes.NewReader(w.Body.Bytes()))
+			if w.Code != 200 || err != nil || shape.Width != 256 || shape.Height != 128 || w.Body.Len() > 48<<10 ||
+				bytes.Contains(w.Body.Bytes(), []byte("publisher-trailer")) || w.Header().Get("Content-Type") != "image/png" ||
+				w.Header().Get("Cross-Origin-Resource-Policy") != "same-origin" || w.Header().Get("Cache-Control") != "no-store" ||
+				w.Header().Get("X-Content-Type-Options") != "nosniff" {
+				t.Fatalf("unexpected generated thumbnail for %d: %d %+v %v %v", id, w.Code, shape, err, w.Header())
+			}
 		}
 		if w := serve(thumbnailRequest(4)); w.Code != 404 || strings.Contains(w.Body.String(), missing) {
 			t.Fatalf("upstream failure exposed or accepted: %d %s", w.Code, w.Body)
 		}
 	}
-	if !reflect.DeepEqual(loads, []string{enclosure, missing}) {
+	if !reflect.DeepEqual(loads, []string{enclosure, poster, missing}) {
 		t.Fatalf("unexpected target or cache miss: %v", loads)
 	}
 	if err := deleteFeed(ctx, db, feed.ID); err != nil {
@@ -159,7 +289,7 @@ func TestHostedThumbnailsBehindHTTPSProxy(t *testing.T) {
 	const candidate = "https://publisher.example.org/image.png"
 	db := dbForTest(t, filepath.Join(t.TempDir(), "hosted.sqlite"))
 	if _, err := db.Exec(`INSERT INTO feeds(id,url) VALUES (1,'https://publisher.example.org/rss');
-INSERT INTO articles(id,feed_id,item_key,image_url,title,url,content) VALUES (1,1,'item',?,'','','')`, candidate); err != nil {
+INSERT INTO articles(id,feed_id,item_key,image_url,title,url,content) VALUES (1,1,'item',?,'','','')`, "thumbnail:"+candidate); err != nil {
 		t.Fatal(err)
 	}
 	for _, path := range []string{capability, thumbnail} {

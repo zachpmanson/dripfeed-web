@@ -103,12 +103,28 @@ upserts in the same transaction; the normal poller picks up subscriptions later.
 
 ## Newspaper thumbnails
 
-Article metadata may include `has_thumbnail: true` when native ingestion stored
-an eligible image enclosure or Media RSS image `content`. This is availability,
-not a successful download, and the candidate URL is not in metadata. There is
-no new candidate extraction or migration; `media:thumbnail`, body images,
-article pages, feed icons and AV enclosures are not fallback sources. Previously
-logged rows are not rewritten.
+Article metadata may include `has_thumbnail: true` when ingestion stored a
+candidate. An eligible image enclosure or Media RSS image `content` takes
+priority. For newly ingested articles without either, use the first valid
+`media:thumbnail` URL in parser scope order: item-level thumbnails, thumbnails
+in direct `media:content`, then each `media:group` (its own thumbnails before
+those in its `media:content`). Like existing media handling, this uses gofeed's
+`media` extension key, which supports alternate Media RSS prefixes but can
+also be shared by a foreign namespace with the literal `media` prefix. Nested
+elements retain only local names, and XML order across different element names
+is not retained. Relative URLs resolve against the final feed URL and use the
+existing raster URL checks. Body images, article pages, feed icons and
+AV enclosure URLs are not fallback sources. A stored candidate indicates
+availability, not a successful download; there is no second choice on fetch
+failure. Candidate URLs are not included in metadata.
+
+Thumbnail-only URLs use a reserved non-HTTP(S) `thumbnail:` prefix in the
+existing SQLite `image_url` column. Only the thumbnail route unwraps them;
+reader images do not use them. There is no schema migration or backfill, and
+repeated items and their existing change records are not rewritten. The prior
+v6 binary can still open the database after a rollback, but thumbnail-only
+rows will advertise `has_thumbnail` and return `404` for thumbnail bytes;
+reader images still ignore them.
 
 `GET /api/v1/articles/{id}/thumbnail` is enabled for loopback preview origins.
 For a hosted preview, enable `-hosted-thumbnails` only after verifying that the

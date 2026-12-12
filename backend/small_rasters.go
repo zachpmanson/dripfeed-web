@@ -51,6 +51,7 @@ func articleThumbnails(db *sql.DB, fetch fetcher) *smallRasterService {
 		cache: make(map[int64]rasterEntry), pending: make(map[int64]chan struct{}),
 		lookup: func(ctx context.Context, id int64) (c rasterCandidate, err error) {
 			err = found(db.QueryRowContext(ctx, `SELECT image_url FROM articles WHERE id=?`, id).Scan(&c.raw))
+			c.raw = newspaperImageURL(c.raw)
 			return
 		},
 	}
