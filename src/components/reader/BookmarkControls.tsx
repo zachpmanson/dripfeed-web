@@ -3,6 +3,7 @@ import { useState, type RefObject } from 'react'
 import { apiErrorMessage } from '../../api/client'
 import { IconButton } from '../ui/IconButton'
 import { Spinner } from '../ui/Spinner'
+import { useReaderNotice } from './useReaderNotice'
 
 export default function BookmarkControls({
   frame,
@@ -17,6 +18,7 @@ export default function BookmarkControls({
 }) {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  useReaderNotice(error)
 
   async function setBookmark() {
     const page = frame.current?.contentDocument?.scrollingElement
@@ -31,7 +33,7 @@ export default function BookmarkControls({
     try {
       await save(position)
     } catch (reason) {
-      setError(apiErrorMessage(reason))
+      setError(`Bookmark not saved. ${apiErrorMessage(reason)}`)
     } finally {
       setSaving(false)
     }
@@ -65,11 +67,6 @@ export default function BookmarkControls({
           <IconBookmarkFilled className="btn-icon" aria-hidden="true" />
         )}
       </IconButton>
-      {error && (
-        <span role="alert" className="order-last basis-full text-right text-xs text-app-danger">
-          Bookmark not saved. {error}
-        </span>
-      )}
     </>
   )
 }

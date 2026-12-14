@@ -6,6 +6,7 @@ import type { NewsItem } from '../../api/types'
 import { ArticlePlayback } from './ArticlePlayback'
 import { ItemView } from './ItemView'
 import ReaderHeader from './ReaderHeader'
+import { ReaderNoticeContext } from './useReaderNotice'
 
 const actions: ComponentProps<typeof ItemView>['actions'] = {
   setRead: vi.fn(async () => {}),
@@ -234,21 +235,24 @@ it('only mounts trusted opt-in playback and disposes URLs on error, offline and 
   const reset = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {})
   const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
   try {
+    const publish = vi.fn()
     const select = (id: number, owner = 'first view', url = attachment, loaded = true) =>
       act(async () =>
         root.render(
-          <ItemView
-            item={{ ...item(id), contentLoaded: loaded, attachmentUrl: url }}
-            actions={actions}
-            loadPlayback={loadPlayback}
-            playbackOwner={owner}
-            feedTitle={() => 'Feed'}
-            articleCssMode="default"
-            articleCss=""
-            dimBoilerplate={false}
-            recentBodies={[]}
-            onFeedClick={() => {}}
-          />,
+          <ReaderNoticeContext.Provider value={publish}>
+            <ItemView
+              item={{ ...item(id), contentLoaded: loaded, attachmentUrl: url }}
+              actions={actions}
+              loadPlayback={loadPlayback}
+              playbackOwner={owner}
+              feedTitle={() => 'Feed'}
+              articleCssMode="default"
+              articleCss=""
+              dimBoilerplate={false}
+              recentBodies={[]}
+              onFeedClick={() => {}}
+            />
+          </ReaderNoticeContext.Provider>,
         ),
       )
     const button = (label: string) =>
@@ -275,7 +279,7 @@ it('only mounts trusted opt-in playback and disposes URLs on error, offline and 
       audio.dispatchEvent(new Event('error'))
     })
     expect(container.querySelector('audio')).toBeNull()
-    expect(container.querySelector('[role="status"]')?.textContent).toMatch(/unavailable/)
+    expect(publish).toHaveBeenCalledWith({ message: expect.stringMatching(/Playback unavailable/) })
     expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:fixture-1')
     await act(async () => button('Load player')!.click())
     await act(async () => complete(new Blob(['fixture'], { type: 'video/mp4' })))

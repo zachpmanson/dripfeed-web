@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
+import { useReaderNotice } from './useReaderNotice'
 
 export type LoadPlayback = (
   id: number,
@@ -25,6 +26,7 @@ export function ArticlePlayback({
   const [asset, setAsset] = useState<Asset | null>(null)
   const [pending, setPending] = useState(false)
   const [status, setStatus] = useState('')
+  useReaderNotice(status)
 
   const dispose = useCallback(() => {
     active.current?.abort()
@@ -99,11 +101,11 @@ export function ArticlePlayback({
       >
         {pending ? 'Cancel player load' : asset ? 'Hide player' : 'Load player'}
       </button>
-      {pending || status ? (
+      {pending && (
         <span role="status" className="text-app-muted">
-          {pending ? 'Loading attachment…' : status}
+          Loading attachment…
         </span>
-      ) : null}
+      )}
       {asset &&
         (asset.video ? (
           <video

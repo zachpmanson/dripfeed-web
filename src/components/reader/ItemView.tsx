@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useFulltext, type LoadFulltext } from './useFulltext'
+import { useReaderNotice } from './useReaderNotice'
 import { useArticleImages, type LoadImages } from './useArticleImages'
 import { articleLink } from '../../articleHtml'
 import { ApiError, apiErrorMessage } from '../../api/client'
@@ -92,6 +93,7 @@ export function ItemView({
 
   const fulltextId = !readOnly && hasContent && item?.url ? item.id : null
   const fulltext = useFulltext(fulltextId, autoExtract, loadFulltext)
+  useReaderNotice(fulltext.error)
   const extracted = fulltext.body !== null
   const online = useSyncExternalStore(subscribeConnection, networkOnline)
   const imageBody = useArticleImages(
@@ -298,8 +300,8 @@ export function ItemView({
         )}
       </div>
       {canExtract && (
-        <div role="status" className={fulltext.error ? 'mb-2 text-sm text-app-muted' : 'sr-only'}>
-          {fulltext.pending ? 'Loading full article…' : fulltext.error}
+        <div role="status" className="sr-only">
+          {fulltext.pending && 'Loading full article…'}
         </div>
       )}
       {attachment && (

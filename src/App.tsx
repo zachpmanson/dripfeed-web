@@ -7,6 +7,7 @@ import { useStore } from './hooks'
 import { Sidebar } from './components/feed/Sidebar'
 import { ItemList } from './components/items/ItemList'
 import { ItemView } from './components/reader/ItemView'
+import { ReaderNoticeContext, type ReaderNotice } from './components/reader/useReaderNotice'
 import { AddModal } from './components/feed/AddModal'
 import { SettingsModal } from './components/settings/SettingsModal'
 import AppHeader from './components/app/AppHeader'
@@ -26,6 +27,7 @@ export default function App() {
     clearUnavailableScope,
     bindCache,
   } = useUrlState()
+  const [readerNotice, setReaderNotice] = useState<ReaderNotice | null>(null)
   const [dismissedDetail, setDismissedDetail] = useState('')
   const [listFocusId, setListFocusId] = useState<number | null>(null)
   useEffect(() => {
@@ -195,7 +197,10 @@ export default function App() {
           Offline · Read-only. Showing cached articles. Use Refresh to reconnect.
         </p>
       )}
-      <ErrorToast error={store.error} onDismiss={store.actions.clearError} />
+      <ErrorToast
+        error={store.error ?? readerNotice?.message ?? null}
+        onDismiss={store.error ? store.actions.clearError : () => setReaderNotice(null)}
+      />
 
       {/* In list mode reserve 14rem for feeds and 15rem for the reader toolbar
           before growing the middle column beyond its 16rem minimum. */}
@@ -274,40 +279,44 @@ export default function App() {
           }
         >
           {(!newspaper || newspaperReader) && (
-            <ItemView
-              key={`${store.epoch}:${detailId}`}
-              item={readerItem}
-              articleId={detailId}
-              readOnly={offline}
-              loadArticle={offline || selectedId === null ? undefined : store.actions.openArticle}
-              loadFulltext={offline ? undefined : store.actions.openFulltext}
-              loadImages={offline || selectedId === null ? undefined : store.actions.openImages}
-              loadPlayback={offline || selectedId === null ? undefined : store.actions.openPlayback}
-              playbackOwner={owner}
-              autoExtract={
-                !offline &&
-                selectedId !== null &&
-                readerItem !== null &&
-                feeds.get(readerItem.feedId)?.fullTextEnabled === true
-              }
-              onUnavailableReturn={() => {
-                // Avoid immediately reopening a deleted, still-cached list default.
-                setDismissedDetail(`${store.epoch}:${detailId}`)
-                clearUnavailableItem()
-              }}
-              focusTitle={newspaperReader || (listFocusId !== null && listFocusId === detailId)}
-              feedTitle={feedTitle}
-              actions={store.actions}
-              articleCssMode={articleCssMode}
-              articleCss={articleCss}
-              dimBoilerplate={dimBoilerplate}
-              recentBodies={recentBodies}
-              onFeedClick={(feedId) => {
-                setView({ kind: 'feed', id: feedId })
-                setSelectedId(null)
-                setRevealNonce(revealNonce + 1)
-              }}
-            />
+            <ReaderNoticeContext.Provider value={setReaderNotice}>
+              <ItemView
+                key={`${store.epoch}:${detailId}`}
+                item={readerItem}
+                articleId={detailId}
+                readOnly={offline}
+                loadArticle={offline || selectedId === null ? undefined : store.actions.openArticle}
+                loadFulltext={offline ? undefined : store.actions.openFulltext}
+                loadImages={offline || selectedId === null ? undefined : store.actions.openImages}
+                loadPlayback={
+                  offline || selectedId === null ? undefined : store.actions.openPlayback
+                }
+                playbackOwner={owner}
+                autoExtract={
+                  !offline &&
+                  selectedId !== null &&
+                  readerItem !== null &&
+                  feeds.get(readerItem.feedId)?.fullTextEnabled === true
+                }
+                onUnavailableReturn={() => {
+                  // Avoid immediately reopening a deleted, still-cached list default.
+                  setDismissedDetail(`${store.epoch}:${detailId}`)
+                  clearUnavailableItem()
+                }}
+                focusTitle={newspaperReader || (listFocusId !== null && listFocusId === detailId)}
+                feedTitle={feedTitle}
+                actions={store.actions}
+                articleCssMode={articleCssMode}
+                articleCss={articleCss}
+                dimBoilerplate={dimBoilerplate}
+                recentBodies={recentBodies}
+                onFeedClick={(feedId) => {
+                  setView({ kind: 'feed', id: feedId })
+                  setSelectedId(null)
+                  setRevealNonce(revealNonce + 1)
+                }}
+              />
+            </ReaderNoticeContext.Provider>
           )}
         </div>
       </main>

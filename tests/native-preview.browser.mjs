@@ -269,7 +269,14 @@ try {
   const realPlayback = page.waitForResponse((response) => response.url() === origin + playbackPath)
   await playerButton('Load player').click()
   assert.equal((await realPlayback).status(), 422)
-  await reader.getByRole('status').filter({ hasText: 'Playback unavailable' }).waitFor()
+  const notice = async (message) => {
+    const toast = page.getByRole('alert').filter({ hasText: message })
+    await toast.waitFor()
+    assert.equal(await toast.evaluate((el) => getComputedStyle(el).position), 'fixed')
+    assert.equal(await reader.getByText(message, { exact: false }).count(), 0)
+    return toast
+  }
+  const playbackNotice = await notice('Playback unavailable')
   assert.deepEqual(playbackEvidence[0], [origin, 'same-origin', 'same-origin', 'empty', undefined])
   assert.equal(await reader.locator('audio, video').count(), 0)
   assert.equal((await ctx.request.post(origin + playbackPath, { data: {} })).status(), 403)
@@ -288,6 +295,7 @@ try {
     syntheticPlayback = { type, body }
     const beforeLoad = playbackPosts()
     await playerButton('Load player').click()
+    await playbackNotice.waitFor({ state: 'detached' })
     const selector = `${tag}[controls]`
     const media = reader.locator(selector)
     await media.waitFor({ state: 'attached' })
@@ -484,10 +492,9 @@ try {
   // The real Go endpoint rejects this article's reserved publisher hostname.
   await fullArticle.focus()
   await page.keyboard.press('Enter')
-  await reader
-    .getByRole('status')
-    .getByText('Full article unavailable. Showing the feed excerpt.')
-    .waitFor()
+  const fallback = await notice('Full article unavailable. Showing the feed excerpt.')
+  await fallback.getByRole('button', { name: 'Dismiss error' }).click()
+  await fallback.waitFor({ state: 'detached' })
   await frame.getByText('Fixture paragraph 64').waitFor()
   await reader.getByRole('button', { name: 'Retry full article' }).waitFor()
   assert.deepEqual(extractionCalls(), ['POST /api/v1/articles/64/fulltext'])
@@ -570,7 +577,7 @@ try {
   await page.route(bookmarkPath, (route) => route.fulfill({ status: 503 }), { times: 1 })
   await position(35)
   await setBookmark.click()
-  await reader.getByRole('alert').filter({ hasText: 'Bookmark not saved' }).waitFor()
+  const bookmarkNotice = await notice('Bookmark not saved')
   const readToggle = reader.getByRole('button', { name: 'Mark read', exact: true })
   const lastIcon = await readToggle.boundingBox()
   const returnIcon = await jump(0).boundingBox()
@@ -578,6 +585,7 @@ try {
   await jump(0).click()
   assert.equal(await position(), 0)
   await save('bookmark', 100)
+  await bookmarkNotice.waitFor({ state: 'detached' })
   const saved = await (await ctx.request.get(bookmarkPath)).json()
   assert.equal(saved.bookmark, 100)
   assert.equal(saved.reader_bookmark, 47)
