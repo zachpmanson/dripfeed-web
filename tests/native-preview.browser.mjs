@@ -232,11 +232,26 @@ try {
   await reader.frameLocator('iframe').getByText('Image caption').waitFor()
   assert.equal(await reader.frameLocator('iframe').locator('img').count(), 0)
 
+  const checkReaderToolbar = async () => {
+    const icons = await reader.getByRole('button', { name: 'Star', exact: true }).evaluate((star) =>
+      [...star.parentElement.querySelectorAll('button')].map((button) => ({
+        label: button.getAttribute('aria-label'),
+        top: button.getBoundingClientRect().top,
+        icon: !!button.querySelector('svg'),
+      })),
+    )
+    assert.deepEqual(icons.map(({ label }) => label), [
+      'Star', 'Full article', 'Mark read', 'Set Bookmark', 'Return to Bookmark',
+    ])
+    assert(icons.every(({ top, icon }) => icon && top === icons[0].top))
+  }
+  await checkReaderToolbar()
   const originalViewport = page.viewportSize()
-  await page.setViewportSize({ width: 880, height: 720 })
+  await page.setViewportSize({ width: 768, height: 720 })
   const feedButton = reader.getByRole('button', { name: 'Synthetic feed', exact: true })
   const byline = reader.getByText(`by ${longByline}`, { exact: true })
   assert((await reader.boundingBox()).width <= 300, 'expected a narrow reader pane')
+  await checkReaderToolbar()
   assert(await byline.evaluate((el) => el.scrollWidth > el.clientWidth))
   assert(await feedButton.evaluate((el) => el.scrollWidth <= el.clientWidth))
   await feedButton.click({ trial: true })
@@ -547,6 +562,8 @@ try {
   }
   assert.equal(await reader.getByRole('button', { name: 'Return to Bookmark' }).isDisabled(), true)
   await save('reader_bookmark', 47)
+  await jump(47).hover()
+  await page.getByRole('tooltip', { name: 'Return to Bookmark (47%)' }).waitFor()
   await position(0)
   await jump(47).click()
   assert.equal(await position(), 47)

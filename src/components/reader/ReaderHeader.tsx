@@ -5,7 +5,7 @@ import {
   IconCircle,
   IconFileText,
 } from '@tabler/icons-react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
 import type { NewsItem } from '../../api/types'
 import type { ReaderActions } from '../../hooks'
 import { titleFor } from '../../utils'
@@ -18,11 +18,13 @@ export default function ReaderHeader({
   actions,
   readOnly = false,
   fulltextAction,
+  bookmarkControls,
 }: {
   item: NewsItem
   focusTitle?: boolean
   actions: ReaderActions
   readOnly?: boolean
+  bookmarkControls?: ReactNode
   fulltextAction?: { label: string; pending: boolean; toggle: () => void }
 }) {
   const titleRef = useRef<HTMLHeadingElement>(null)
@@ -31,11 +33,11 @@ export default function ReaderHeader({
   }, [focusTitle, item.id])
 
   return (
-    <div className="m-0 flex items-start justify-between gap-3">
+    <div className="m-0 flex flex-wrap items-start gap-x-3 gap-y-1">
       <h2
         ref={titleRef}
         tabIndex={-1}
-        className="m-0 min-w-0 font-['Paper_Serif',Georgia,serif] text-[1.15rem] leading-[1.3] font-normal [overflow-wrap:anywhere]"
+        className="m-0 min-w-0 flex-[1_1_9rem] font-['Paper_Serif',Georgia,serif] text-[1.15rem] leading-[1.3] font-normal [overflow-wrap:anywhere]"
       >
         {item.url ? (
           <a
@@ -50,7 +52,7 @@ export default function ReaderHeader({
           titleFor(item)
         )}
       </h2>
-      <div className="m-0 flex shrink-0 gap-[0.4rem]">
+      <div className="ml-auto flex max-w-full flex-wrap justify-end gap-[0.4rem]">
         <IconButton
           variant="bare"
           disabled={readOnly}
@@ -92,6 +94,7 @@ export default function ReaderHeader({
             <IconCircle className="btn-icon" aria-hidden="true" />
           )}
         </IconButton>
+        {bookmarkControls}
       </div>
     </div>
   )

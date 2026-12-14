@@ -197,8 +197,10 @@ export default function App() {
       )}
       <ErrorToast error={store.error} onDismiss={store.actions.clearError} />
 
+      {/* In list mode reserve 14rem for feeds and 15rem for the reader toolbar
+          before growing the middle column beyond its 16rem minimum. */}
       <main
-        className={`grid min-h-0 flex-1 ${newspaper ? 'grid-cols-[14rem_minmax(0,1fr)]' : 'grid-cols-[14rem_minmax(16rem,24rem)_1fr]'}`}
+        className={`grid min-h-0 flex-1 ${newspaper ? 'grid-cols-[14rem_minmax(0,1fr)]' : 'grid-cols-[14rem_clamp(16rem,100%-29rem,24rem)_1fr]'}`}
       >
         <Sidebar
           key={`${store.epoch}:${Boolean(offline)}`}

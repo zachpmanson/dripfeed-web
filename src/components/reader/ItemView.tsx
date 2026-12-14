@@ -245,6 +245,21 @@ export function ItemView({
         focusTitle={focusTitle}
         actions={actions}
         readOnly={readOnly}
+        bookmarkControls={
+          hasContent && (
+            <BookmarkControls
+              key={extracted ? 'reader' : 'feed'}
+              frame={frameRef}
+              ready={!fulltext.pending && loadedSource === srcdoc}
+              percent={extracted ? item.bookmarks?.reader : item.bookmarks?.feed}
+              save={
+                !readOnly && online
+                  ? (percent) => actions.setBookmark(item.id, extracted, percent)
+                  : undefined
+              }
+            />
+          )
+        }
         fulltextAction={
           canExtract
             ? {
@@ -286,19 +301,6 @@ export function ItemView({
         <div role="status" className={fulltext.error ? 'mb-2 text-sm text-app-muted' : 'sr-only'}>
           {fulltext.pending ? 'Loading full article…' : fulltext.error}
         </div>
-      )}
-      {hasContent && (
-        <BookmarkControls
-          key={extracted ? 'reader-controls' : 'feed-controls'}
-          frame={frameRef}
-          ready={!fulltext.pending && loadedSource === srcdoc}
-          percent={extracted ? item.bookmarks?.reader : item.bookmarks?.feed}
-          save={
-            !readOnly && online
-              ? (percent) => actions.setBookmark(item.id, extracted, percent)
-              : undefined
-          }
-        />
       )}
       {attachment && (
         <div className="mb-2 text-sm">

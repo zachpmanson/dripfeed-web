@@ -1,5 +1,8 @@
+import { IconBookmark, IconBookmarkFilled, IconBookmarkPlus } from '@tabler/icons-react'
 import { useState, type RefObject } from 'react'
 import { apiErrorMessage } from '../../api/client'
+import { IconButton } from '../ui/IconButton'
+import { Spinner } from '../ui/Spinner'
 
 export default function BookmarkControls({
   frame,
@@ -40,31 +43,33 @@ export default function BookmarkControls({
     page.scrollTop = Math.ceil(((page.scrollHeight - page.clientHeight) * percent) / 100)
   }
 
-  const button =
-    'min-h-8 rounded border border-app-border bg-transparent px-2 hover:bg-app-border disabled:opacity-55 disabled:hover:bg-transparent'
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
-      <button
-        type="button"
-        className={button}
+    <>
+      <IconButton
+        variant="bare"
+        title={saving ? 'Saving Bookmark…' : 'Set Bookmark'}
         disabled={!ready || !save || saving}
         onClick={setBookmark}
       >
-        {saving ? 'Saving…' : 'Set Bookmark'}
-      </button>
-      <button
-        type="button"
-        className={button}
+        {saving ? <Spinner /> : <IconBookmarkPlus className="btn-icon" aria-hidden="true" />}
+      </IconButton>
+      <IconButton
+        variant="bare"
+        title={percent === undefined ? 'Return to Bookmark' : `Return to Bookmark (${percent}%)`}
         disabled={!ready || percent === undefined || saving}
         onClick={returnToBookmark}
       >
-        Return to Bookmark{percent !== undefined && ` (${percent}%)`}
-      </button>
+        {percent === undefined ? (
+          <IconBookmark className="btn-icon" aria-hidden="true" />
+        ) : (
+          <IconBookmarkFilled className="btn-icon" aria-hidden="true" />
+        )}
+      </IconButton>
       {error && (
-        <span role="alert" className="text-app-danger">
+        <span role="alert" className="basis-full text-right text-xs text-app-danger">
           Bookmark not saved. {error}
         </span>
       )}
-    </div>
+    </>
   )
 }
