@@ -81,6 +81,7 @@ export default function ReaderHeader({
             )}
           </IconButton>
         )}
+        {bookmarkControls}
         <IconButton
           variant="bare"
           disabled={readOnly}
@@ -94,7 +95,6 @@ export default function ReaderHeader({
             <IconCircle className="btn-icon" aria-hidden="true" />
           )}
         </IconButton>
-        {bookmarkControls}
       </div>
     </div>
   )

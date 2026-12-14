@@ -241,7 +241,7 @@ try {
       })),
     )
     assert.deepEqual(icons.map(({ label }) => label), [
-      'Star', 'Full article', 'Mark read', 'Set Bookmark', 'Return to Bookmark',
+      'Star', 'Full article', 'Set Bookmark', 'Return to Bookmark', 'Mark read',
     ])
     assert(icons.every(({ top, icon }) => icon && top === icons[0].top))
   }
@@ -480,14 +480,7 @@ try {
   const extractionCalls = () => calls.filter((call) => call.endsWith('/fulltext'))
   const frame = reader.frameLocator('iframe')
   assert.deepEqual(extractionCalls(), [])
-  // Restore the icon to its original spot between the star and read controls.
   const fullArticle = reader.getByRole('button', { name: 'Full article', exact: true })
-  const neighbors = await fullArticle.evaluate((button) => [
-    button.previousElementSibling?.getAttribute('aria-label'),
-    button.nextElementSibling?.getAttribute('aria-label'),
-  ])
-  assert.match(neighbors[0] ?? '', /^(Star|Unstar)$/)
-  assert.match(neighbors[1] ?? '', /^Mark (un)?read$/)
   // The real Go endpoint rejects this article's reserved publisher hostname.
   await fullArticle.focus()
   await page.keyboard.press('Enter')
@@ -578,6 +571,10 @@ try {
   await position(35)
   await setBookmark.click()
   await reader.getByRole('alert').filter({ hasText: 'Bookmark not saved' }).waitFor()
+  const readToggle = reader.getByRole('button', { name: 'Mark read', exact: true })
+  const lastIcon = await readToggle.boundingBox()
+  const returnIcon = await jump(0).boundingBox()
+  assert(lastIcon.y === returnIcon.y && lastIcon.x > returnIcon.x)
   await jump(0).click()
   assert.equal(await position(), 0)
   await save('bookmark', 100)

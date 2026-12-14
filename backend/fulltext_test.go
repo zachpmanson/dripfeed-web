@@ -76,6 +76,21 @@ func TestExtractProseFixtures(t *testing.T) {
 	}
 }
 
+func TestExtractProseWithLargeInlineAssets(t *testing.T) {
+	page := fixturePage()
+	want, err := extractProse(context.Background(), page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A small article can arrive in over 1 MiB of publisher markup.
+	assets := "<script>" + strings.Repeat("x", 700<<10) + "</script><style>" + strings.Repeat("y", 350<<10) + "</style>"
+	page.Body = []byte(strings.Replace(string(page.Body), "</head>", assets+"</head>", 1))
+	got, err := extractProse(context.Background(), page)
+	if err != nil || got != want {
+		t.Fatalf("inline assets changed extraction: %v, got %d bytes, want %d", err, len(got.HTML), len(want.HTML))
+	}
+}
+
 func TestPrepareProseBoundsPageTitle(t *testing.T) {
 	for _, size := range []int{maxPageTitle, maxPageTitle + 1} {
 		title := strings.Repeat("t", size)

@@ -194,8 +194,10 @@ Feed requests use standard ports with no ambient proxy, cookies, or referrer. Do
 ## Full article extraction
 
 Extraction uses the same pinned outbound policy as feeds, but only accepts
-HTTP 200 `text/html`, identity encoding, and up to 1 MiB of HTML before and
-after decoding. It excludes the configured app host on every hop, uses a
+HTTP 200 `text/html`, identity encoding, and up to 2 MiB of HTML before and
+after decoding. This allows for large inline scripts and styles, which are
+discarded before extraction. Extracted HTML is still limited to 64 KiB.
+It excludes the configured app host on every hop, uses a
 5-second fetch deadline, and allows two concurrent uncached extractions, no
 more than one per article. The 6-second operation budget is checked between
 stages; it does not interrupt a synchronous parser pass. The parser runs on

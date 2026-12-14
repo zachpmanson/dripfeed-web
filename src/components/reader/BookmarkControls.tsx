@@ -66,7 +66,7 @@ export default function BookmarkControls({
         )}
       </IconButton>
       {error && (
-        <span role="alert" className="basis-full text-right text-xs text-app-danger">
+        <span role="alert" className="order-last basis-full text-right text-xs text-app-danger">
           Bookmark not saved. {error}
         </span>
       )}

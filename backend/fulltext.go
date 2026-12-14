@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	maxPageHTML     = 1 << 20
+	maxPageHTML     = 2 << 20
 	maxFulltextHTML = 64 << 10
 	maxPageTokens   = 5000
 	maxPageDepth    = 64
