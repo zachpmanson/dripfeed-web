@@ -29,8 +29,7 @@ export const IconButton = forwardRef<HTMLButtonElement, Props>(function IconButt
   ref,
 ) {
   const tooltipId = useId()
-  const sizeClasses =
-    size === 'compact' ? 'size-[16px] [&>svg]:size-[16px]' : 'size-8 [&>svg]:size-6'
+  const sizeClasses = size === 'compact' ? 'size-7 [&>svg]:size-5' : 'size-8 [&>svg]:size-6'
   const variantClasses = variant === 'bare' ? 'bg-transparent' : 'bg-app-panel'
   const borderClasses = border ? 'border border-app-border' : 'border-0'
   const stateClasses = pressed

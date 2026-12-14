@@ -216,7 +216,16 @@ try {
       state.columns[Math.min(1, count - 1)].right,
       'responsive lead available span',
     )
-    evidence.layouts.push({ stage: `responsive-${width}`, columns: count, lead: currentLead })
+    const actions = await evaluate(`Array.from(document.querySelectorAll('.newspaper-lead header button'), button => {
+      const target = button.getBoundingClientRect(), icon = button.querySelector('svg').getBoundingClientRect()
+      return { target: Math.min(target.width, target.height), icon: Math.min(icon.width, icon.height),
+        left: target.left, right: target.right, bottom: target.bottom }
+    })`)
+    assert.equal(actions.length, 2)
+    assert.ok(actions.every(({ target, icon }) => target >= 24 && icon >= 20), 'usable story toggles')
+    assert.ok(actions[0].right <= actions[1].left && actions.every(a => a.bottom <= currentLead.headline.top),
+      'separate targets clear of the headline')
+    evidence.layouts.push({ stage: `responsive-${width}`, columns: count, lead: currentLead, actions })
     await screenshot(`responsive-${width}`)
   }
   evidence.checks.push(

@@ -69,7 +69,7 @@ export default memo(function NewspaperStory({
               </time>
             )}
           </div>
-          <div className="flex shrink-0 gap-1">
+          <div className="-my-1.5 -mr-1 flex shrink-0 gap-1">
             <IconButton
               variant="bare"
               size="compact"
