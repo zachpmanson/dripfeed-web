@@ -19,6 +19,9 @@ rename/reload/delete and cascade. It checks unread sidebar totals before paging,
 the feed-wide read action's failure/retry behavior, and single-event replay in
 an independent context without caching off-page articles. Extraction coverage
 includes alternate bodies, fallback, sanitization, and keyboard feed settings.
+Long synthetic image responses exercise manual Bookmark jumps in the sandboxed
+frame, including a synced zero, two independent live PATCH fields, and a failed
+save followed by a retry.
 A simulated 401 exercises the app's sign-in gate. Separately, a loopback-only fixture sends an actual HTTP Basic challenge
 and verifies navigation and app reload using browser-supplied synthetic
 credentials in a fresh context. That authenticated context adds a protected RSS
@@ -400,7 +403,8 @@ nix develop --command node tests/native-offline.browser.mjs
 
 The same-origin shell, Go API and SQLite fixture run on loopback. Chromium
 aborts API requests (not shell requests), or substitutes auth/restore/invalid
-responses. The scenario checks the pending startup gate, warm cached reads and
-suppression of API actions, manual and online-event rechecks, and restore
+responses. The scenario checks the pending startup gate, warm cached reads,
+returning to a cached Bookmark with saving disabled, suppression of API actions,
+manual and online-event rechecks, and restore
 fencing across tabs and reload. A fresh profile stays gated with the API
 unreachable. It does not exercise Caddy or offline delivery of the app shell.

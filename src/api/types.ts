@@ -10,6 +10,8 @@ export interface NewsItem {
   attachmentUrl?: string
   unread: boolean
   starred: boolean
+  // Absent only in caches written before web Bookmark support.
+  bookmarks?: { feed?: number; reader?: number }
   // Optional plaintext metadata, independent of the reader body.
   excerpt?: string
   author?: string | null

@@ -86,6 +86,11 @@ unread totals. Older bundles do not replay bulk reads and are not supported.
   pages leave the **Feed excerpt** intact. Success is cached server-side
   separately from feed content; the extraction is not part of polling or
   newspaper previews.
+- **Set Bookmark** saves your current scroll percentage online. **Return to Bookmark**
+  jumps to that position, including one synced from Android. Feed excerpt and Full
+  article (Android Reader Mode) have separate Bookmarks. Scrolling alone never
+  saves a position. Neither button changes read or star state. Offline, you can
+  still return to a cached feed Bookmark.
 - When you open an article online, Dripfeed automatically loads supported PNG/JPEG
   images from the current excerpt or full article within its proxy limits. The
   browser does not request publisher images. Unsupported images keep their alt text.

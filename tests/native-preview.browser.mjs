@@ -334,7 +334,7 @@ try {
         ${fulltext ? '<p>Photo caption in full article</p><a>Blocked link</a><a href="https://publisher.invalid/related">Related story</a>' : ''}
         <img data-dripfeed-image="0" srcset="https://feed.invalid/large" alt="${fulltext ? 'Extracted raster' : 'Excerpt raster'}">
         <img src="https://feed.invalid/never" alt="Blocked raw image">
-        <svg><image href="https://feed.invalid/vector"></svg>`,
+        <svg><image href="https://feed.invalid/vector"></svg>${'<p>Long article text.</p>'.repeat(100)}`,
         base_url: 'https://publisher.invalid/articles/65',
         images: [{ mime: 'image/png', data: png }],
       },
@@ -459,6 +459,9 @@ try {
   assert(!calls.slice(beforeBulk).some((call) => call.startsWith('GET /api/v1/articles?')))
   await peerContext.close()
 
+  // A position synced by another client, picked up by the next replay.
+  const bookmarkPath = `${origin}/api/v1/articles/65`
+  assert.equal((await ctx.request.patch(bookmarkPath, { data: { bookmark: 0 } })).status(), 200)
   const extractionCalls = () => calls.filter((call) => call.endsWith('/fulltext'))
   const frame = reader.frameLocator('iframe')
   assert.deepEqual(extractionCalls(), [])
@@ -526,9 +529,46 @@ try {
     'POST /api/v1/articles/65/fulltext',
   ])
   await checkRaster('Extracted raster')
+  const setBookmark = reader.getByRole('button', { name: 'Set Bookmark' })
+  const jump = (percent) => reader.getByRole('button', { name: `Return to Bookmark (${percent}%)` })
+  const position = (to) => frame.locator('html').evaluate((el, target) => {
+    const range = el.scrollHeight - el.clientHeight
+    if (target !== undefined) el.scrollTop = Math.ceil(range * target / 100)
+    return Math.round(100 * el.scrollTop / range)
+  }, to)
+  const save = async (field, percent) => {
+    assert.equal(await position(percent), percent)
+    const written = page.waitForResponse((r) => r.url() === bookmarkPath && r.request().method() === 'PATCH')
+    await setBookmark.click()
+    const response = await written
+    assert.equal(response.status(), 200)
+    assert.deepEqual(response.request().postDataJSON(), { [field]: percent })
+    await jump(percent).waitFor()
+  }
+  assert.equal(await reader.getByRole('button', { name: 'Return to Bookmark' }).isDisabled(), true)
+  await save('reader_bookmark', 47)
+  await position(0)
+  await jump(47).click()
+  assert.equal(await position(), 47)
   await reader.getByRole('button', { name: 'Feed excerpt', exact: true }).click()
   await checkRaster('Excerpt raster')
   assert.deepEqual(imageVariants.filter(Boolean), [true])
+  await position(70)
+  await jump(0).click()
+  assert.equal(await position(), 0)
+  assert.equal(calls.filter((call) => call === 'PATCH /api/v1/articles/65').length, 1)
+  await page.route(bookmarkPath, (route) => route.fulfill({ status: 503 }), { times: 1 })
+  await position(35)
+  await setBookmark.click()
+  await reader.getByRole('alert').filter({ hasText: 'Bookmark not saved' }).waitFor()
+  await jump(0).click()
+  assert.equal(await position(), 0)
+  await save('bookmark', 100)
+  const saved = await (await ctx.request.get(bookmarkPath)).json()
+  assert.equal(saved.bookmark, 100)
+  assert.equal(saved.reader_bookmark, 47)
+  assert.equal(saved.read, false)
+  assert.equal(saved.starred, false)
 
   const iconCalls = []
   await page.route(
@@ -929,7 +969,9 @@ try {
     </body></opml>`),
   }
   const importFile = async (status) => {
-    await settingsDialog.getByLabel('OPML file').setInputFiles(importFixture)
+    const chooser = authTab.waitForEvent('filechooser')
+    await settingsDialog.getByRole('button', { name: 'Choose OPML file' }).click()
+    await (await chooser).setFiles(importFixture)
     await settingsDialog.getByRole('button', { name: 'Import OPML' }).click()
     await settingsDialog.getByRole('status').filter({ hasText: status }).waitFor()
   }
@@ -965,6 +1007,7 @@ try {
           'two-tab cached detail',
           'off-page unread totals; bulk failure and retry, one change, independent-cache replay without off-page metadata, and star/body preservation',
           'full article: manual fallback, keyboard feed settings, explicit-open auto-load, native sanitizer, alternate body toggle',
+          'manual Bookmarks: remote zero, independent feed/full positions, failure and retry, iframe scroll and real PATCH',
           'media: automatic raster decode, no publisher browser requests, variant isolation, safe attachment links',
           'playback: real same-origin admission and local Basic gate; Blob MP3 and nonfragmented MP4 decode and seek',
           'favicons: same-origin revision route, all three surfaces, persisted hide preference',

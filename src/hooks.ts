@@ -46,6 +46,7 @@ const empty: ReaderSnapshot = {
 export type AppData = ReturnType<typeof useStore>
 
 export interface ReaderActions {
+  setBookmark: (id: number, extracted: boolean, percent: number) => Promise<void>
   setRead: (item: NewsItem, unread: boolean) => Promise<void>
   setStar: (item: NewsItem, starred: boolean) => Promise<void>
 }
@@ -425,6 +426,16 @@ export function useStore(view: View, showMode: ShowMode, routeEpoch: string) {
     return {
       setRead: (item: NewsItem, unread: boolean) => change(item.id, 'unread', unread),
       setStar: (item: NewsItem, starred: boolean) => change(item.id, 'starred', starred),
+      setBookmark: async (id: number, extracted: boolean, percent: number) => {
+        const connected = () => canPage() && navigator.onLine
+        if (!owner || !connected()) throw new Error('Reconnect to set a Bookmark.')
+        await mutateNative(
+          owner,
+          () => updateArticle(id, extracted ? { reader_bookmark: percent } : { bookmark: percent }),
+          report,
+          connected,
+        )
+      },
       openArticle: async (id: number) => {
         if (owner && canRequest()) await loadArticle(owner, id, canRequest)
       },

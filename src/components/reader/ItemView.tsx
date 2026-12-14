@@ -9,6 +9,7 @@ import type { NewsItem } from '../../api/types'
 import type { ReaderActions } from '../../hooks'
 import { sanitizeArticleCss } from '../../theme'
 import ReaderHeader from './ReaderHeader'
+import BookmarkControls from './BookmarkControls'
 import { ArticlePlayback, type LoadPlayback } from './ArticlePlayback'
 import type { ArticleCssMode } from '../../theme'
 
@@ -71,8 +72,9 @@ export function ItemView({
   )
   const [retry, setRetry] = useState(0)
   const hasContent = item?.contentLoaded === true
+  const hasDetail = hasContent && item.bookmarks !== undefined
   useEffect(() => {
-    if (articleId == null || !loadArticle || hasContent) return
+    if (articleId == null || !loadArticle || hasDetail) return
     let cancelled = false
     setDetailError(null)
     void loadArticle(articleId).catch((error) => {
@@ -86,14 +88,15 @@ export function ItemView({
     return () => {
       cancelled = true
     }
-  }, [articleId, hasContent, loadArticle, retry])
+  }, [articleId, hasDetail, loadArticle, retry])
 
   const fulltextId = !readOnly && hasContent && item?.url ? item.id : null
   const fulltext = useFulltext(fulltextId, autoExtract, loadFulltext)
+  const extracted = fulltext.body !== null
   const online = useSyncExternalStore(subscribeConnection, networkOnline)
   const imageBody = useArticleImages(
     !readOnly && online && hasContent ? item.id : null,
-    fulltext.body !== null,
+    extracted,
     loadImages,
   )
   const articleBody = imageBody ?? fulltext.body ?? item?.body ?? ''
@@ -103,6 +106,8 @@ export function ItemView({
   // Ref to the sandboxed article iframe so we can reach its document.
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const [themeRevision, setThemeRevision] = useState(0)
+  const [loadedSource, setLoadedSource] = useState('')
+  const scroll = useRef({ extracted, fraction: 0 })
 
   // The system theme can change without a React render. Watch the app's theme
   // attribute so the isolated article document receives the updated tokens.
@@ -121,7 +126,22 @@ export function ItemView({
   // Attached on every iframe load (a new srcdoc swaps the whole document).
   const attachFrameNav = () => {
     const doc = frameRef.current?.contentDocument
-    if (!doc) return
+    if (!doc || doc.URL !== 'about:srcdoc') return
+    setLoadedSource(srcdoc)
+    // A late image response or theme change replaces the frame document.
+    // Keep the current viewport, not the saved Bookmark, across that swap.
+    const page = doc.scrollingElement
+    if (page) {
+      const fraction = scroll.current.extracted === extracted ? scroll.current.fraction : 0
+      scroll.current = { extracted, fraction }
+      page.scrollTop = fraction * (page.scrollHeight - page.clientHeight)
+      doc.addEventListener('scroll', () => {
+        const range = page.scrollHeight - page.clientHeight
+        if (range > 0 && frameRef.current?.contentDocument === doc) {
+          scroll.current = { extracted, fraction: page.scrollTop / range }
+        }
+      })
+    }
     const onClick = (e: MouseEvent) => {
       // Iframe elements belong to a different realm, so parent-window
       // instanceof checks fail. Use DOM properties to find the HTML anchor.
@@ -163,7 +183,7 @@ export function ItemView({
         : articleBody
     // Custom CSS must be resource-free AND HTML-raw-text-safe at this style sink.
     const nativePolicy = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'${imageBody ? '; img-src data:' : ''}">`
-    return `<!doctype html><html data-theme-revision="${themeRevision}"><head><meta charset="utf-8">${nativePolicy}<style>
+    return `<!doctype html><html data-theme-revision="${themeRevision}" data-view="${extracted ? 'reader' : 'feed'}"><head><meta charset="utf-8">${nativePolicy}<style>
       :root { color-scheme: ${colorScheme}; --panel: ${panel}; --text: ${text}; --accent: ${accent}; --border: ${border}; }
       body { font-family: Charter, 'Bitstream Charter', 'Sitka Text', Cambria, serif; font-weight: normal; line-height: 1.55; max-width: 46rem; margin: 0 auto; padding: 0.5rem 1rem; color: var(--text); background: var(--panel); overflow-wrap: anywhere; word-break: break-word; }
       img { max-width: 100%; height: auto; }
@@ -184,6 +204,7 @@ export function ItemView({
     articleCss,
     dimBoilerplate,
     fulltext.body,
+    extracted,
     recentBodies,
     themeRevision,
   ])
@@ -265,6 +286,19 @@ export function ItemView({
         <div role="status" className={fulltext.error ? 'mb-2 text-sm text-app-muted' : 'sr-only'}>
           {fulltext.pending ? 'Loading full article…' : fulltext.error}
         </div>
+      )}
+      {hasContent && (
+        <BookmarkControls
+          key={extracted ? 'reader-controls' : 'feed-controls'}
+          frame={frameRef}
+          ready={!fulltext.pending && loadedSource === srcdoc}
+          percent={extracted ? item.bookmarks?.reader : item.bookmarks?.feed}
+          save={
+            !readOnly && online
+              ? (percent) => actions.setBookmark(item.id, extracted, percent)
+              : undefined
+          }
+        />
       )}
       {attachment && (
         <div className="mb-2 text-sm">

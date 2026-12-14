@@ -114,6 +114,37 @@ it('bootstraps a bounded snapshot, replays duplicate pages and deletes all cache
   server.done()
 })
 
+it('recovers Bookmarks dropped by a pre-upgrade cache without replacing flags or refetching twice', async () => {
+  const { dbBootstrap, dbApplyDetail, dbCheckpoint, dbGetReaderSnapshot, NATIVE_DB_NAME } =
+    await import('./db')
+  const { loadArticle } = await import('./store')
+  await dbBootstrap(undefined, bootstrap)
+  const checkpoint = (await dbCheckpoint())!
+  await dbApplyDetail(checkpoint, article(70), 'Cached text')
+  const disk = await openDB(NATIVE_DB_NAME, 2)
+  const legacy = await disk.get('items', 70)
+  delete legacy.bookmarks
+  await disk.put('items', legacy)
+  disk.close()
+  const server = stubServer({
+    path: '/articles/70',
+    data: {
+      ...article(70, { bookmark: 0, reader_bookmark: 88, read: true, starred: true }),
+      content: 'Cached text',
+    },
+  })
+  await loadArticle(checkpoint.epoch, 70)
+  await loadArticle(checkpoint.epoch, 70)
+  expect((await dbGetReaderSnapshot()).items[0]).toMatchObject({
+    bookmarks: { feed: 0, reader: 88 },
+    unread: true,
+    starred: false,
+    body: 'Cached text',
+  })
+  expect(await dbCheckpoint()).toEqual(checkpoint)
+  expect(server.calls).toHaveBeenCalledTimes(1)
+})
+
 it('rolls back both snapshot and replay when an IndexedDB row fails mid-transaction', async () => {
   const { dbApplyChanges, dbBootstrap, dbCheckpoint, dbGetReaderSnapshot } = await import('./db')
   await dbBootstrap(undefined, bootstrap)

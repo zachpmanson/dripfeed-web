@@ -102,6 +102,7 @@ function readerItem(record: ArticleRecord): NewsItem {
     pubDate: record.published === null ? null : record.published * 1000,
     unread: !record.read,
     starred: record.starred,
+    bookmarks: { feed: record.bookmark, reader: record.reader_bookmark },
     excerpt: record.excerpt,
     author: record.author,
     ...(record.has_thumbnail === true ? { hasThumbnail: true } : {}),
@@ -326,7 +327,13 @@ export async function dbApplyDetail(
       return false
     }
     const items = tx.objectStore('items')
-    if ((await items.getKey(record.id)) === undefined) await items.put(readerItem(record))
+    const current = await items.get(record.id)
+    if (!current) await items.put(readerItem(record))
+    else if (!current.bookmarks) {
+      // Older builds replayed changes without retaining positions. Fill the gap
+      // on first open, without replacing flags or advancing the sync cursor.
+      await items.put({ ...current, bookmarks: readerItem(record).bookmarks })
+    }
     const details = tx.objectStore('details')
     await details.put({ id: record.id, body, attachmentUrl, saved: Date.now() })
     const oldestFirst = await details.index('by-saved').getAllKeys()
@@ -339,13 +346,14 @@ export async function dbApplyDetail(
 }
 
 export async function dbDetailState(id: number) {
-  const tx = (await getDB()).transaction(['sync', 'details'])
-  const [checkpoint, cached] = await Promise.all([
+  const tx = (await getDB()).transaction(['sync', 'details', 'items'])
+  const [checkpoint, cached, item] = await Promise.all([
     tx.objectStore('sync').get(checkpointKey),
     tx.objectStore('details').getKey(id),
+    tx.objectStore('items').get(id),
   ])
   await tx.done
-  return { checkpoint, cached: cached !== undefined }
+  return { checkpoint, cached: cached !== undefined && !!item?.bookmarks }
 }
 
 export async function dbOwnsAttachment(epoch: string, id: number, attachment: string) {

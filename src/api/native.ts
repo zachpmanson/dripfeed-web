@@ -30,6 +30,8 @@ export interface ArticleRecord {
   excerpt?: string
   author?: string
   has_thumbnail?: boolean
+  bookmark?: number
+  reader_bookmark?: number
 }
 
 export type Change = { seq: number; id: number } & (
@@ -72,6 +74,8 @@ const isFeed = (row: unknown) =>
   isString(row.source_title) &&
   isString(row.poll_error) &&
   (row.full_text_enabled === undefined || isBoolean(row.full_text_enabled))
+const isBookmark = (value: unknown) =>
+  value === undefined || (isInteger(value) && value >= 0 && value <= 100)
 const isArticle = (row: unknown) =>
   isRecord(row) &&
   isId(row.id) &&
@@ -81,6 +85,8 @@ const isArticle = (row: unknown) =>
   (row.published === null || isInteger(row.published)) &&
   isBoolean(row.read) &&
   isBoolean(row.starred) &&
+  isBookmark(row.bookmark) &&
+  isBookmark(row.reader_bookmark) &&
   (row.excerpt === undefined || isString(row.excerpt)) &&
   (row.author === undefined || isString(row.author)) &&
   (row.has_thumbnail === undefined || isBoolean(row.has_thumbnail))
@@ -242,8 +248,10 @@ export function fetchHistory(scope: HistoryScope, before: number | undefined) {
   return request<{ articles: ArticleRecord[]; next_before: number | null }>(`/articles?${params}`)
 }
 
-export const updateArticle = (id: number, flags: { read?: boolean; starred?: boolean }) =>
-  request<ArticleRecord>(`/articles/${id}`, 'PATCH', flags)
+export const updateArticle = (
+  id: number,
+  edit: Partial<Pick<ArticleRecord, 'read' | 'starred' | 'bookmark' | 'reader_bookmark'>>,
+) => request<ArticleRecord>(`/articles/${id}`, 'PATCH', edit)
 export interface FeedCredentials {
   username: string
   password: string

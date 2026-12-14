@@ -79,6 +79,7 @@ beforeEach(() => {
     actions: {
       setRead: vi.fn(async () => {}),
       setStar: vi.fn(async () => {}),
+      setBookmark: vi.fn(async () => {}),
       openArticle: vi.fn(async () => {}),
       clearError: vi.fn(),
       syncNow: vi.fn(async () => true),

@@ -10,6 +10,7 @@ import ReaderHeader from './ReaderHeader'
 const actions: ComponentProps<typeof ItemView>['actions'] = {
   setRead: vi.fn(async () => {}),
   setStar: vi.fn(async () => {}),
+  setBookmark: vi.fn(async () => {}),
 }
 
 function item(id = 42): NewsItem {

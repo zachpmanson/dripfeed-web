@@ -52,6 +52,7 @@ try {
       INSERT INTO articles(feed_id,item_key,title,url,content) VALUES
       (1,'uncached','Uncached fixture article','https://feed.invalid/1','<p>Freshly fetched paragraph</p>'),
       (1,'cached','Cached fixture article','https://feed.invalid/2','<p>Previously cached paragraph</p>');
+      UPDATE articles SET bookmark=0, reader_bookmark=75 WHERE id=2;
       INSERT INTO article_fulltext(article_id,html,base_url) VALUES
       (1,'<p>Extracted synthetic paragraph</p>','https://feed.invalid/1'),
       (2,'<p>Previously cached paragraph</p>','https://feed.invalid/2');`)
@@ -126,10 +127,18 @@ try {
   }
   const reload = () => page.reload({ waitUntil: 'domcontentloaded' })
   await page.goto(origin)
+  // The excerpt image POST can be superseded by automatic extraction. Wait
+  // for the full-article request before switching the fixture offline.
+  const images = page.waitForResponse((r) =>
+    r.url() === `${origin}/api/v1/articles/2/images` && r.request().postDataJSON().fulltext,
+  )
   await page.getByRole('list', { name: 'Items' }).getByText('Cached fixture article', { exact: true }).click()
   await body('Previously cached paragraph').waitFor()
   await page.getByRole('button', { name: 'Feed excerpt', exact: true }).waitFor()
-  assert.deepEqual(calls, ['GET /bootstrap', 'GET /articles/2', 'POST /articles/2/fulltext'])
+  await images // Best effort: the excerpt may still hold the image slot.
+  assert.deepEqual(calls.filter((call) => call !== 'POST /articles/2/images'), [
+    'GET /bootstrap', 'GET /articles/2', 'POST /articles/2/fulltext',
+  ])
 
   // Inspect while the first API check is outstanding, not just after failure.
   const beforeAbort = calls.length
@@ -150,6 +159,8 @@ try {
   await body('Previously cached paragraph').waitFor()
   assert.equal(await page.getByRole('button', { name: 'Add feed or folder' }).isDisabled(), true)
   assert.equal(await page.getByRole('button', { name: 'Star', exact: true }).isDisabled(), true)
+  assert.equal(await page.getByRole('button', { name: 'Set Bookmark' }).isDisabled(), true)
+  await page.getByRole('button', { name: 'Return to Bookmark (0%)' }).click()
   assert.equal(
     await page.getByRole('button', { name: 'Mark read', exact: true }).isDisabled(),
     true,
@@ -189,7 +200,7 @@ try {
   await star.click()
   await page.getByRole('button', { name: 'Unstar', exact: true }).waitFor()
   await settledStar
-  assert.deepEqual(calls.slice(beforeAbort), [
+  assert.deepEqual(calls.slice(beforeAbort).filter((call) => call !== 'POST /articles/1/images'), [
     'GET /changes',
     'GET /changes',
     'GET /articles/1',
