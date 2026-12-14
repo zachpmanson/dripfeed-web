@@ -275,11 +275,20 @@ func apiWithThumbnailHost(db *sql.DB, origin string, feedKey cipher.AEAD, fetchH
 		if err != nil {
 			return nil, err
 		}
-		var read, starred *bool
-		if _, err := readObject(w, r, map[string]any{"read": &read, "starred": &starred}); err != nil {
+		var edit articleEdit
+		if _, err := readObject(w, r, map[string]any{
+			"read": &edit.Read, "starred": &edit.Starred,
+			"bookmark": &edit.Bookmark, "reader_bookmark": &edit.ReaderBookmark,
+		}); err != nil {
 			return nil, err
 		}
-		return updateArticle(r.Context(), db, id, read, starred)
+		if edit.Bookmark != nil && (*edit.Bookmark < 0 || *edit.Bookmark > 100) {
+			return nil, invalid("bookmark must be an integer from 0 to 100")
+		}
+		if edit.ReaderBookmark != nil && (*edit.ReaderBookmark < 0 || *edit.ReaderBookmark > 100) {
+			return nil, invalid("reader_bookmark must be an integer from 0 to 100")
+		}
+		return updateArticle(r.Context(), db, id, edit)
 	})
 	register("GET /api/v1/bootstrap", 200, func(_ http.ResponseWriter, r *http.Request) (any, error) {
 		q, err := queryParams(r, "recent")
@@ -449,7 +458,7 @@ func number(q url.Values, key string, def, min, max int64) (int64, error) {
 }
 
 func parseHistory(r *http.Request) (f historyFilter, err error) {
-	q, err := queryParams(r, "before", "feed_id", "folder_id", "read", "starred", "limit")
+	q, err := queryParams(r, "before", "feed_id", "folder_id", "read", "starred", "bookmarked", "limit")
 	if err != nil {
 		return f, err
 	}
@@ -487,6 +496,9 @@ func parseHistory(r *http.Request) (f historyFilter, err error) {
 	if f.Read, err = flag("read"); err != nil {
 		return f, err
 	}
-	f.Starred, err = flag("starred")
+	if f.Starred, err = flag("starred"); err != nil {
+		return f, err
+	}
+	f.Bookmarked, err = flag("bookmarked")
 	return
 }

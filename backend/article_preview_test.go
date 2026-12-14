@@ -178,8 +178,8 @@ INSERT INTO changes(seq,kind,entity_id,op,record) VALUES(12,'article',1,'upsert'
 	}
 	db := dbForTest(t, path)
 	var version int
-	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 6 {
-		t.Fatalf("expected version 6, got %d: %v", version, err)
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 7 {
+		t.Fatalf("expected version 7, got %d: %v", version, err)
 	}
 	var v validators
 	if err := db.QueryRow(`SELECT etag,last_modified FROM feeds WHERE id=1`).Scan(&v.ETag, &v.LastModified); err != nil || v != (validators{ETag: "old-tag", LastModified: "old-date"}) {

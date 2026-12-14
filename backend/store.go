@@ -41,16 +41,18 @@ type feed struct {
 }
 
 type article struct {
-	ID           int64  `json:"id"`
-	FeedID       int64  `json:"feed_id"`
-	Title        string `json:"title"`
-	URL          string `json:"url"`
-	Published    *int64 `json:"published"`
-	Read         bool   `json:"read"`
-	Starred      bool   `json:"starred"`
-	Excerpt      string `json:"excerpt,omitempty"`
-	Author       string `json:"author,omitempty"`
-	HasThumbnail bool   `json:"has_thumbnail,omitempty"`
+	ID             int64  `json:"id"`
+	FeedID         int64  `json:"feed_id"`
+	Title          string `json:"title"`
+	URL            string `json:"url"`
+	Published      *int64 `json:"published"`
+	Read           bool   `json:"read"`
+	Starred        bool   `json:"starred"`
+	Bookmark       *int   `json:"bookmark,omitempty"`
+	ReaderBookmark *int   `json:"reader_bookmark,omitempty"`
+	Excerpt        string `json:"excerpt,omitempty"`
+	Author         string `json:"author,omitempty"`
+	HasThumbnail   bool   `json:"has_thumbnail,omitempty"`
 }
 
 type articleDetail struct {
@@ -184,6 +186,13 @@ ALTER TABLE articles ADD COLUMN author TEXT NOT NULL DEFAULT '';
 PRAGMA user_version = 6;
 `
 
+const bookmarkMigration = `
+ALTER TABLE articles ADD COLUMN bookmark INTEGER CHECK (bookmark IS NULL OR (typeof(bookmark) = 'integer' AND bookmark BETWEEN 0 AND 100));
+ALTER TABLE articles ADD COLUMN reader_bookmark INTEGER CHECK (reader_bookmark IS NULL OR (typeof(reader_bookmark) = 'integer' AND reader_bookmark BETWEEN 0 AND 100));
+CREATE INDEX articles_bookmarked ON articles(id) WHERE bookmark IS NOT NULL OR reader_bookmark IS NOT NULL;
+PRAGMA user_version = 7;
+`
+
 func openDB(path string) (*sql.DB, error) {
 	path, err := filepath.Abs(path)
 	if err != nil {
@@ -235,9 +244,14 @@ func openDB(path string) (*sql.DB, error) {
 			}
 			fallthrough
 		case 5:
-			_, err := tx.Exec(articlePreviewMigration)
-			return err
+			if _, err := tx.Exec(articlePreviewMigration); err != nil {
+				return err
+			}
+			fallthrough
 		case 6:
+			_, err := tx.Exec(bookmarkMigration)
+			return err
+		case 7:
 			return nil
 		default:
 			return fmt.Errorf("unsupported database version %d", version)
@@ -336,11 +350,11 @@ func getFeed(ctx context.Context, db queries, id int64) (feed, error) {
 	return scanFeed(db.QueryRowContext(ctx, `SELECT `+feedCols+` FROM feeds WHERE id=?`, id))
 }
 
-const articleCols = `a.id,a.feed_id,a.title,a.url,a.published,a.is_read,a.starred,a.excerpt,a.author,a.image_url<>''`
-const articleReturning = `id,feed_id,title,url,published,is_read,starred,excerpt,author,image_url<>''`
+const articleCols = `a.id,a.feed_id,a.title,a.url,a.published,a.is_read,a.starred,a.bookmark,a.reader_bookmark,a.excerpt,a.author,a.image_url<>''`
+const articleReturning = `id,feed_id,title,url,published,is_read,starred,bookmark,reader_bookmark,excerpt,author,image_url<>''`
 
 func (a *article) scanFields() []any {
-	return []any{&a.ID, &a.FeedID, &a.Title, &a.URL, &a.Published, &a.Read, &a.Starred, &a.Excerpt, &a.Author, &a.HasThumbnail}
+	return []any{&a.ID, &a.FeedID, &a.Title, &a.URL, &a.Published, &a.Read, &a.Starred, &a.Bookmark, &a.ReaderBookmark, &a.Excerpt, &a.Author, &a.HasThumbnail}
 }
 
 func scanArticle(row scanner) (a article, err error) {
@@ -499,10 +513,24 @@ func deleteFeed(ctx context.Context, db *sql.DB, id int64) error {
 	})
 }
 
-func updateArticle(ctx context.Context, db *sql.DB, id int64, read, starred *bool) (a article, err error) {
+type articleEdit struct {
+	Read, Starred            *bool
+	Bookmark, ReaderBookmark *int
+}
+
+func updateArticle(ctx context.Context, db *sql.DB, id int64, edit articleEdit) (a article, err error) {
 	err = transact(ctx, db, func(tx *sql.Tx) error {
-		a, err = scanArticle(tx.QueryRowContext(ctx, `UPDATE articles SET is_read=coalesce(?,is_read), starred=coalesce(?,starred)
-WHERE id=? RETURNING `+articleReturning, read, starred, id))
+		// IS NOT compares nullable positions without treating NULL and 0 alike.
+		a, err = scanArticle(tx.QueryRowContext(ctx, `UPDATE articles SET
+is_read=coalesce(?1,is_read), starred=coalesce(?2,starred), bookmark=coalesce(?3,bookmark), reader_bookmark=coalesce(?4,reader_bookmark)
+WHERE id=?5 AND (is_read IS NOT coalesce(?1,is_read) OR starred IS NOT coalesce(?2,starred)
+ OR bookmark IS NOT coalesce(?3,bookmark) OR reader_bookmark IS NOT coalesce(?4,reader_bookmark))
+RETURNING `+articleReturning, edit.Read, edit.Starred, edit.Bookmark, edit.ReaderBookmark, id))
+		if errors.Is(err, errNotFound) {
+			// An unchanged row still returns its metadata; a missing ID stays 404.
+			a, err = scanArticle(tx.QueryRowContext(ctx, `SELECT `+articleCols+` FROM articles a WHERE a.id=?`, id))
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -552,10 +580,10 @@ func unreadCounts(ctx context.Context, tx *sql.Tx) (map[int64]int64, error) {
 }
 
 type historyFilter struct {
-	Before, FeedID, FolderID int64
-	Root                     bool
-	Read, Starred            *bool
-	Limit                    int
+	Before, FeedID, FolderID  int64
+	Root                      bool
+	Read, Starred, Bookmarked *bool
+	Limit                     int
 }
 
 func history(ctx context.Context, db queries, f historyFilter) ([]article, error) {
@@ -586,6 +614,13 @@ func history(ctx context.Context, db queries, f historyFilter) ([]article, error
 	if f.Starred != nil {
 		query += ` AND a.starred=?`
 		args = append(args, *f.Starred)
+	}
+	if f.Bookmarked != nil {
+		if *f.Bookmarked {
+			query += ` AND (a.bookmark IS NOT NULL OR a.reader_bookmark IS NOT NULL)`
+		} else {
+			query += ` AND a.bookmark IS NULL AND a.reader_bookmark IS NULL`
+		}
 	}
 	return collect(ctx, db, query+` ORDER BY a.id DESC LIMIT ?`, scanArticle, append(args, f.Limit)...)
 }

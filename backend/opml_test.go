@@ -56,7 +56,7 @@ func TestOPMLImportMergeAndReplay(t *testing.T) {
 		t.Fatalf("old bootstrap: %+v %v", old, err)
 	}
 	flag := true
-	originalArticle, err := updateArticle(ctx, db, old.Articles[0].ID, &flag, &flag)
+	originalArticle, err := updateArticle(ctx, db, old.Articles[0].ID, articleEdit{Read: &flag, Starred: &flag})
 	if err != nil {
 		t.Fatal(err)
 	}

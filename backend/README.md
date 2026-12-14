@@ -31,6 +31,16 @@ for a private Caddy proxy, set `SocketMode=0600` and `SocketUser=` to Caddy's
 UID. The backend neither changes the permissions nor unlinks the path. Build
 with `nix build .#backend` (binary: `result/bin/dripfeed-backend`).
 
+### SQLite upgrades and rollback
+
+The v6-to-v7 bookmark migration runs in a transaction at startup. It scans the
+article table to add the constraints and bookmark index, but leaves existing
+positions unset and preserves the change log and its cursors. Stop the service
+and take an owner-only backup before upgrading. A v6 binary cannot open a v7
+database, and the backend does not downgrade the schema. Rolling back to v6
+requires restoring the pre-upgrade backup, discarding writes since the backup,
+and re-bootstrapping clients after the restore.
+
 ## HTTP API
 
 Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated integers; dates are UTC Unix seconds or `null`. Database writes are explicit (no toggles or GET mutations). Except for OPML import, `POST` and `PATCH` require a single JSON object (`Content-Type: application/json`, up to 8 KiB); unknown/duplicate fields are rejected. `DELETE` accepts no body. Success is `200`, `201` (create), or `204` (no content). Matched route errors use `{"error":"…"}` with `400`, `403`, `404`, `409`, `422`, `500`, or `503`. Unmatched paths and methods use plain-text `404`/`405`.
@@ -45,21 +55,23 @@ Routes below are relative to `/api/v1`. IDs and cursors are SQLite-generated int
 | `POST /feeds` | `{"url":"https://…","title":"Optional override","folder_id":null}`. Only `url` is required. An optional write-only `credentials` pair is described below. No query parameters. The feed is queued, not fetched on the request. URL is immutable; duplicate normalized URLs return `409`. |
 | `PATCH /feeds/{id}` | Set `title` (empty uses `source_title`) and/or `folder_id` (`null` moves to root). Set `full_text_enabled` to opt in to extraction on explicit reader opens (default `false`; also accepted on create). Feed data includes `source_title`, `last_checked`, `last_success` and `poll_error` (empty on success). |
 | `DELETE /feeds/{id}` | Deletes the subscription and all its articles. |
-| `POST /feeds/{id}/read` | Body `{"read":true}`. Marks every unread article in the feed read atomically, preserving stars and bodies. Logs one `feed_read` change if anything changed. Returns `204` for both a real batch and a no-op. |
-| `GET /articles` | `{articles, next_before}`; descending article ID (ingestion order, not publication date). Optional `feed_id`, `folder_id` (ID or `root`), `read=true\|false`, `starred=true\|false`, `before` (exclusive), `limit` (default 50, max 100). Reuse filters and pass `next_before` as `before` until `null`. Pages are not a read snapshot across requests. |
+| `POST /feeds/{id}/read` | Body `{"read":true}`. Marks every unread article in the feed read atomically, preserving stars, bookmarks and bodies. Logs one `feed_read` change if anything changed. Returns `204` for both a real batch and a no-op. |
+| `GET /articles` | `{articles, next_before}`; descending article ID (ingestion order, not publication date). Optional `feed_id`, `folder_id` (ID or `root`), `read=true\|false`, `starred=true\|false`, `bookmarked=true\|false`, `before` (exclusive), `limit` (default 50, max 100). `bookmarked=true` matches all stored articles with either position set, including zero; `false` matches only articles with neither position set. Reuse filters and pass `next_before` as `before` until `null`. Pages are not a read snapshot across requests. |
 | `GET /articles/{id}` | Article metadata (including optional `excerpt` and `author`) plus `content`, with optional `content_base` for linkless articles and `attachment_url` for a candidate audio/video link. **All feed text, article URLs and content are untrusted.** Content may contain HTML and is only served inside JSON. Clients must sanitize before rendering HTML and decide how to handle remote resources; never inject raw content into the document. |
 | `POST /articles/{id}/playback` | `{}` with positive same-origin evidence, no query or Range. Returns one checked, complete `audio/mpeg` or `video/mp4` object for the stored attachment. `404` missing, `422` unavailable, `503` busy. No upstream headers. |
 | `POST /articles/{id}/fulltext` | Accepts only `{}` with no query parameters. Returns cached or newly extracted `{html, base_url}` for that stored article URL. `422` means no usable prose; `503` means extraction is busy. Treat HTML as untrusted and sanitize before rendering. |
 | `POST /articles/{id}/images` | Accepts only `{"fulltext":false}` for the feed excerpt or `{"fulltext":true}` for the extracted article, no query parameters. Returns `{html,base_url,images}`; match only generated `data-dripfeed-image` indices in the untrusted HTML to the array of `{mime,data}`. Data is base64 of generated raster output. Invalid/failed images may be omitted; never render publisher `src` or `srcset`. |
-| `PATCH /articles/{id}` | Set either or both of `{"read":true,"starred":false}`; the response is article metadata. |
+| `PATCH /articles/{id}` | Set one or more of `read`, `starred`, `bookmark` and `reader_bookmark`, e.g. `{"read":true,"bookmark":25,"reader_bookmark":0}`. The response is article metadata. Omitted fields keep their values; `null` is rejected. If all supplied values are unchanged, the response is still `200` without a new change. |
 | `GET /bootstrap?recent=5` | `{folders, feeds, articles, cursor, unread_counts}`. Includes `recent` article metadata records per feed (0–10, default 5, highest IDs first within each feed). The catalog, cursor and totals come from one SQLite snapshot. Fetch older metadata via history and `content` via detail. |
 | `GET /changes?after=0&limit=100` | `{changes, cursor, has_more, unread_counts}`. In increasing `seq` order strictly after `after` (max 200 changes per page). `unread_counts` is `null` until a caught-up page, then comes from the same snapshot as its cursor, even if there are no changes. |
 
 Article metadata may include `excerpt` (up to 480 Unicode code points plus a truncation ellipsis) and `author` (up to 256 UTF-8 bytes). Render both as text, not HTML. They are optional in snapshots, history, detail and article upserts. The excerpt uses feed description/summary when it yields text, otherwise feed content; the byline uses the first usable parsed author name, not its email or URI. Neither field requires contacting the publisher. Newspaper cards use the metadata, not the reader body or publisher links/media.
 
+Article metadata also includes optional integer `bookmark` (position in the feed view) and `reader_bookmark` (position in full Reader Mode) in bootstrap, history, detail, PATCH responses and article upserts. Each position is independently set from 0 to 100 inclusive. Zero is a saved position; only a never-set position is omitted. There is no clear-to-unset operation. The last accepted edit wins per supplied field, regardless of whether the new position is higher or lower. Clients that do not use bookmarks can ignore the keys and continue to PATCH read/star state without overwriting positions. Historical upserts are not rewritten.
+
 `unread_counts` maps feed IDs to the number of unread articles in all stored history (missing feed IDs mean zero). Replace previous totals when given a non-null map; do not derive totals from the loaded article window. The API backfills these totals once when upgrading a v1 SQLite file, then maintains them in the same transaction as article writes. Sync reads the feed totals without scanning article history.
 
-For sync, bootstrap into a new/cleared local cache. Apply changes in `seq` order: `{seq,kind,id,op,record}` with kind `folder`, `feed`, or `article`; `upsert` replaces metadata by ID, `delete` omits `record`. A feed tombstone **also removes all cached articles for that feed**; there are no individual tombstones for that cascade. A `feed_read` event has `op: "upsert"`, the feed ID in `id`, and `record: {id, max_article_id}`. It marks only cached articles of that feed with IDs up to and including `max_article_id` read, without changing stars/bodies or adding cache rows. A later article upsert still wins. Apply records and save the returned `cursor` together, repeat immediately if `has_more`, otherwise poll from that cursor later. An empty page echoes `after`. A cursor ahead of the latest sequence returns `409`: discard the cache and bootstrap again. A restore that overlaps sequence numbers cannot be detected by that check; re-bootstrap after any reset or restore. The log currently has no pruning, and deleting a feed does not purge earlier metadata from it.
+For sync, bootstrap into a new/cleared local cache. Apply changes in `seq` order: `{seq,kind,id,op,record}` with kind `folder`, `feed`, or `article`; `upsert` replaces metadata by ID, `delete` omits `record`. A feed tombstone **also removes all cached articles for that feed**; there are no individual tombstones for that cascade. A `feed_read` event has `op: "upsert"`, the feed ID in `id`, and `record: {id, max_article_id}`. It marks only cached articles of that feed with IDs up to and including `max_article_id` read, without changing stars, bookmarks or bodies or adding cache rows. A later article upsert still wins. Apply records and save the returned `cursor` together, repeat immediately if `has_more`, otherwise poll from that cursor later. An empty page echoes `after`. A cursor ahead of the latest sequence returns `409`: discard the cache and bootstrap again. A restore that overlaps sequence numbers cannot be detected by that check; re-bootstrap after any reset or restore. The log currently has no pruning, and deleting a feed does not purge earlier metadata from it.
 
 Use the new API and web bundle [as a pair](../README.md#local-startup) on the preview origin; older bundles ignore `feed_read`, and older APIs do not provide totals. For the web preview, close all preview tabs **before** switching, restoring, or resetting the database, then clear the preview origin's native IndexedDB cache before reopening. Leaving tabs open during a database change is unsupported. Cursor-ahead `409` still triggers rebootstrap where detectable. A server generation precondition (especially for writes) is desirable before production; it is not part of this preview protocol.
 
@@ -120,11 +132,10 @@ failure. Candidate URLs are not included in metadata.
 
 Thumbnail-only URLs use a reserved non-HTTP(S) `thumbnail:` prefix in the
 existing SQLite `image_url` column. Only the thumbnail route unwraps them;
-reader images do not use them. There is no schema migration or backfill, and
-repeated items and their existing change records are not rewritten. The prior
-v6 binary can still open the database after a rollback, but thumbnail-only
-rows will advertise `has_thumbnail` and return `404` for thumbnail bytes;
-reader images still ignore them.
+reader images do not use them. Thumbnail support itself needs no schema
+migration or backfill, and repeated items and their existing change records
+are not rewritten. For rollback after the bookmark schema upgrade, see
+[SQLite upgrades and rollback](#sqlite-upgrades-and-rollback).
 
 `GET /api/v1/articles/{id}/thumbnail` is enabled for loopback preview origins.
 For a hosted preview, enable `-hosted-thumbnails` only after verifying that the
