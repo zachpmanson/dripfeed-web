@@ -1165,7 +1165,7 @@ it('loads opted-in thumbnail blobs only for near eligible cards, with two reques
   await act(async () => observer.intersect())
   expect(request).toHaveBeenCalledTimes(2)
   const first = request.mock.calls[0][0]
-  expect(first).toBe('/api/v1/articles/1/thumbnail')
+  expect(first).toBe('/api/v1/articles/1/thumbnail/large')
   expect(request.mock.calls[0][1]).toMatchObject({
     mode: 'same-origin',
     redirect: 'error',
@@ -1175,7 +1175,7 @@ it('loads opted-in thumbnail blobs only for near eligible cards, with two reques
   const started = new Set(request.mock.calls.map(([path]) => path))
   const queued = [...observer.targets].find((node) => {
     const id = node.closest('li')?.querySelector('[data-story-id]')?.getAttribute('data-story-id')
-    return id && !started.has(`/api/v1/articles/${id}/thumbnail`)
+    return id && !started.has(`/api/v1/articles/${id}/thumbnail/large`)
   })!
   expect(queued).toBeDefined()
   const bounds = pane().getBoundingClientRect()
@@ -1187,7 +1187,7 @@ it('loads opted-in thumbnail blobs only for near eligible cards, with two reques
   // the first request frees a slot. Do not start the now-distant request.
   await act(async () =>
     respond.get(first)!(
-      new Response('synthetic raster', { headers: { 'Content-Type': 'image/png' } }),
+      new Response(new Uint8Array(256 << 10), { headers: { 'Content-Type': 'image/png' } }),
     ),
   )
   expect(request).toHaveBeenCalledTimes(2)

@@ -186,7 +186,7 @@ export async function fetchNewspaperThumbnailCapability(signal: AbortSignal) {
 
 export const fetchArticleThumbnail = (id: number, signal: AbortSignal) =>
   isId(id)
-    ? fetchSmallRaster(`${API_PREFIX}/articles/${id}/thumbnail`, signal, 48 << 10)
+    ? fetchSmallRaster(`${API_PREFIX}/articles/${id}/thumbnail/large`, signal, 256 << 10)
     : Promise.resolve(null)
 
 async function fetchSmallRaster(

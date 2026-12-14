@@ -4,7 +4,7 @@ buildGoModule {
   pname = "dripfeed-backend";
   version = "0.1.0";
   src = lib.cleanSource ../backend;
-  vendorHash = "sha256-d40eNE1EzegaasdRx9ZXIekr4Mm3QcErxhDnQhQ8cpo=";
+  vendorHash = "sha256-bniTkghYN7n7cYXuE+k8AbTC792OIFzY0/LPpQvoXlg=";
 
   subPackages = [ "." ];
   env.CGO_ENABLED = 0;

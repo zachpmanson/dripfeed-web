@@ -87,7 +87,9 @@ func apiWithThumbnailHost(db *sql.DB, origin string, feedKey cipher.AEAD, fetchH
 				handle(w, r)
 			}
 		}
-		mux.HandleFunc("GET /api/v1/articles/{id}/thumbnail", exactHost(articleThumbnails(db, fetchThumbnail).serve(origin, "article thumbnail", false)))
+		compact, newspaper := articleThumbnails(db, fetchThumbnail)
+		mux.HandleFunc("GET /api/v1/articles/{id}/thumbnail", exactHost(compact.serve(origin, "article thumbnail", false)))
+		mux.HandleFunc("GET /api/v1/articles/{id}/thumbnail/large", exactHost(newspaper.serve(origin, "article thumbnail", false)))
 		mux.HandleFunc("GET /api/v1/newspaper-thumbnails", exactHost(func(w http.ResponseWriter, r *http.Request) {
 			if !positiveSameOrigin(r, origin) {
 				problem(w, http.StatusForbidden, "cross-origin request not allowed")

@@ -27,15 +27,20 @@ type smallRasterService struct {
 	capacity, parallel int
 	waitForPending     bool
 
+	cache map[int64]rasterEntry
+	*rasterJobs
+}
+
+// Sizes have separate caches but share the two-job limit and one job per ID.
+type rasterJobs struct {
 	mu      sync.Mutex
-	cache   map[int64]rasterEntry
 	pending map[int64]chan struct{}
 }
 
 func feedIcons(db *sql.DB, fetch fetcher) *smallRasterService {
 	return &smallRasterService{
 		fetch: fetch, profile: iconRasterProfile, capacity: catalogLimit, parallel: 6, waitForPending: true,
-		cache: make(map[int64]rasterEntry), pending: make(map[int64]chan struct{}),
+		cache: make(map[int64]rasterEntry), rasterJobs: &rasterJobs{pending: make(map[int64]chan struct{})},
 		lookup: func(ctx context.Context, id int64) (c rasterCandidate, err error) {
 			err = found(db.QueryRowContext(ctx, `SELECT icon_url,icon_revision FROM feeds WHERE id=?`, id).Scan(&c.raw, &c.revision))
 			return
@@ -45,16 +50,23 @@ func feedIcons(db *sql.DB, fetch fetcher) *smallRasterService {
 
 var thumbnailRasterProfile = rasterProfile{256 << 10, 2 << 20, 3072, 256, 48 << 10, 2200 * time.Millisecond}
 
-func articleThumbnails(db *sql.DB, fetch fetcher) *smallRasterService {
-	return &smallRasterService{
+var newspaperRasterProfile = rasterProfile{256 << 10, 2 << 20, 3072, 1024, 256 << 10, 2200 * time.Millisecond}
+
+func articleThumbnails(db *sql.DB, fetch fetcher) (compact, newspaper *smallRasterService) {
+	compact = &smallRasterService{
 		fetch: fetch, profile: thumbnailRasterProfile, capacity: 128, parallel: 2,
-		cache: make(map[int64]rasterEntry), pending: make(map[int64]chan struct{}),
+		cache: make(map[int64]rasterEntry), rasterJobs: &rasterJobs{pending: make(map[int64]chan struct{})},
 		lookup: func(ctx context.Context, id int64) (c rasterCandidate, err error) {
 			err = found(db.QueryRowContext(ctx, `SELECT image_url FROM articles WHERE id=?`, id).Scan(&c.raw))
 			c.raw = newspaperImageURL(c.raw)
 			return
 		},
 	}
+	newspaper = &smallRasterService{
+		fetch: fetch, profile: newspaperRasterProfile, capacity: 48, parallel: compact.parallel,
+		cache: make(map[int64]rasterEntry), rasterJobs: compact.rasterJobs, lookup: compact.lookup,
+	}
+	return compact, newspaper
 }
 
 func (s *smallRasterService) get(ctx context.Context, id, revision int64) (raster, error) {

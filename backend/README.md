@@ -137,23 +137,27 @@ migration or backfill, and repeated items and their existing change records
 are not rewritten. For rollback after the bookmark schema upgrade, see
 [SQLite upgrades and rollback](#sqlite-upgrades-and-rollback).
 
-`GET /api/v1/articles/{id}/thumbnail` is enabled for loopback preview origins.
+`GET /api/v1/articles/{id}/thumbnail` (compact, including Android) and
+`GET /api/v1/articles/{id}/thumbnail/large` (web newspaper) are enabled for loopback preview origins.
 For a hosted preview, enable `-hosted-thumbnails` only after verifying that the
 exact HTTPS `-origin` is served behind an authenticated reverse proxy with an
 isolated backend listener and public-only egress. The proxy must preserve `Host`,
 `Origin` and Fetch Metadata. `GET /api/v1/newspaper-thumbnails` returns `204` when
-enabled so the web app can offer its opt-in setting. Both routes require the
+enabled so the web app can offer its opt-in setting. All three routes require the
 matching `Host` and positive same-origin Fetch Metadata or exact `Origin`
 evidence. The image endpoint accepts no query or body, and HEAD does not
 trigger publisher work. The route selects
 only the stored candidate for that article. PNG/JPEG use the same pinned,
 credential-free transport, shared setup limits, and fresh raster encoder as
 reader images and feed icons. Each thumbnail has a 2.2 s fetch/encode budget,
-256 KiB input, 2 Mi pixels, a 3,072 px source dimension cap, and at most 256 px
-per output edge and 48 KiB of encoded output. The service does not retry failed
-fetches, rejects busy requests rather than queueing, and permits at most two
-in-flight thumbnail jobs total, one per ID. The in-memory server cache holds up
-to 128 successes/misses (one hour/five minutes), always checking the current
+256 KiB input, 2 Mi pixels and a 3,072 px source dimension cap. Compact output
+is bounded to 256 px per edge and 48 KiB. Large output preserves up to 1,024 px
+per edge without upscaling, using bilinear filtering when shrinking. If encoding
+exceeds 256 KiB, it halves the edge down to 256 px within the same deadline.
+The service does not retry failed fetches, rejects busy requests rather than
+queueing, and permits at most two in-flight jobs across both sizes, one per ID.
+The in-memory caches hold up to 128 compact and 48 large successes/misses
+(one hour/five minutes), always checking the current
 article and candidate; HTTP responses are `no-store`. Browser opt-in controls
 when the app makes requests; it is not a substitute for proxy authentication or
 listener isolation.

@@ -101,9 +101,10 @@ unread totals. Older bundles do not replay bulk reads and are not supported.
   leave the reader. The list never requests article images.
 - **Show newspaper thumbnails (online)** is off by default. It is available in
   the loopback preview and HTTPS deployments that opt in with `-hosted-thumbnails`.
-  It uses existing feed-declared PNG/JPEG image enclosures
-  (including Media RSS image content), not inline pictures, `media:thumbnail`,
-  or publisher pages. Only larger newspaper cards near the viewport can request
+  It uses feed-declared PNG/JPEG image enclosures or Media RSS image content,
+  falling back to `media:thumbnail`, not inline pictures or publisher pages.
+  Web previews retain up to 1,024 pixels on the longest side when available.
+  Only larger newspaper cards near the viewport can request
   an image; the browser requests Dripfeed, never the publisher, but Dripfeed may
   make an anonymous publisher request. The reader, Offline mode, and a hidden
   newspaper pane do not load thumbnails. Missing, failed, or unsupported
