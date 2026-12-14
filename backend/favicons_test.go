@@ -32,20 +32,59 @@ func TestFaviconCandidateAndLinks(t *testing.T) {
 	if got := faviconSite("https://user:pass@site.example.org/", feed); got != "site:https://feeds.example.org/" {
 		t.Fatalf("expected sanitized feed-origin fallback: %q", got)
 	}
-	site := faviconURL("http://site.example.org/")
 	final := faviconURL("https://site.example.org/blog/")
 	body := []byte(`<head><base href="https://other.example.org/">
 <link rel="icon" href="https://other.example.org/icon.png">
 <link rel="apple-touch-icon" href="/touch.png">
 <link rel="SHORTCUT ICON" href="favicon.png"></head>`)
-	if got := linkedFavicon(body, site, final); got != "https://site.example.org/blog/favicon.png" {
+	if got := linkedFavicons(body, final); len(got) != 1 || got[0] != "https://site.example.org/blog/favicon.png" {
 		t.Fatalf("unexpected linked favicon: %q", got)
 	}
-	if got := linkedFavicon([]byte(`<body><link rel="icon" href="/wrong.png">`), site, final); got != "" {
+	if got := linkedFavicons([]byte(`<body><link rel="icon" href="/wrong.png">`), final); len(got) != 0 {
 		t.Fatal("looked for icons outside head")
 	}
-	if got := linkedFavicon(body, site, faviconURL("https://other.example.org/")); got != "" {
-		t.Fatal("used a foreign discovery page")
+}
+
+func TestIconRedirectScope(t *testing.T) {
+	for _, tc := range []struct {
+		from, to string
+		want     bool
+	}{
+		{"http://example.co.uk", "https://www.example.co.uk", true},
+		{"https://www.example.org", "https://example.org", true},
+		{"https://example.org", "http://www.example.org", false},
+		{"https://example.org", "https://images.example.org", false},
+		{"https://example.org", "https://www.example.org.evil.org", false},
+		{"https://github.io", "https://www.github.io", false},
+		{"https://8.8.8.8", "https://www.8.8.8.8", false},
+	} {
+		if iconRedirectAllowed(faviconURL(tc.from), faviconURL(tc.to)) != tc.want {
+			t.Errorf("unexpected redirect decision: %s → %s", tc.from, tc.to)
+		}
+	}
+}
+
+func TestFaviconWWWAndAlternateRaster(t *testing.T) {
+	const root = "https://www.example.org/"
+	page := func(context.Context, string, validators) (fetched, error) {
+		return fetched{URL: faviconURL(root), Body: []byte(`<head>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/missing.png"><link rel="icon" href="/missing.png">
+<link rel="icon" href="/favicon-96x96.png" type="image/png">
+<link rel="shortcut icon" href="/favicon.ico"></head>`)}, nil
+	}
+	var loads []string
+	icon := func(_ context.Context, raw string, _ validators) (fetched, error) {
+		loads = append(loads, raw)
+		if raw != root+"favicon-96x96.png" {
+			return fetched{}, errNotFound
+		}
+		return fetched{URL: faviconURL(raw), ContentType: "image/png", Body: fixtureRaster(t, 96, 96, "image/png")}, nil
+	}
+	fetch := discoverFeedIcon(nil, page, icon)
+	asset, err := fetchRaster(t.Context(), fetch, "site:https://example.org/", iconRasterProfile, iconRasterProfile.output)
+	if err != nil || len(asset.Data) == 0 || !reflect.DeepEqual(loads, []string{root + "missing.png", root + "favicon-96x96.png"}) {
+		t.Fatalf("failed alternate icon discovery: %v, loads %v", err, loads)
 	}
 }
 

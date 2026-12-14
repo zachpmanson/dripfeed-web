@@ -246,7 +246,7 @@ type fetchProfile struct {
 	timeout    time.Duration
 	maxBody    int
 	wholeHTTPS bool
-	iconSite   bool // For website discovery only: keep redirects on the original host.
+	iconSite   bool // Website discovery only: restrict redirects to the site and its www alias.
 }
 
 var (
@@ -309,7 +309,7 @@ func pinnedFetcher(transport http.RoundTripper, profile fetchProfile, origin str
 			if err != nil {
 				return err
 			}
-			if profile.iconSite && !sameIconOrigin(via[0].URL, u) {
+			if profile.iconSite && !iconRedirectAllowed(via[0].URL, u) {
 				return errors.New("favicon discovery redirected outside the website")
 			}
 			if credentials != nil && (u.Scheme != "https" || u.Host != via[0].URL.Host) {

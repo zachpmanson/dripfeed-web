@@ -225,9 +225,10 @@ has no image references.
 
 RSS channel images and Atom logo/icon declarations are preferred. If absent,
 Dripfeed uses the website origin from the feed link or the origin the feed came
-from. A visible icon request can fetch up to 64 KiB of homepage HTML and try one
-same-site `rel=icon` link, then `/favicon.ico`. Discovery stays on the original
-hostname and only allows HTTP to HTTPS upgrades, not downgrades. PNG, JPEG and
+from. A visible icon request can fetch up to 64 KiB of homepage HTML and try two
+distinct `rel=icon` links on the final page host, skipping unsupported declared
+types, then `/favicon.ico` if not already tried. Redirects can switch between a
+registrable domain and its `www` alias but cannot downgrade HTTPS. PNG, JPEG and
 PNG-backed ICO entries are accepted; BMP-only ICO, SVG and other formats are not.
 Only generated PNG/JPEG bytes reach the browser. All icon fetches use the checked
 transport (no cookies, auth, referrer, upstream headers, or unchecked redirects).

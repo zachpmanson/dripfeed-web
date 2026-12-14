@@ -6,11 +6,14 @@ import (
 	"encoding/binary"
 	"errors"
 	"mime"
+	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
+	"golang.org/x/net/publicsuffix"
 )
 
 // A tagged internal candidate distinguishes a website from a feed-declared
@@ -31,53 +34,72 @@ func faviconSite(link string, feed *url.URL) string {
 	return faviconSitePrefix + u.Scheme + "://" + u.Host + "/"
 }
 
-func sameIconOrigin(a, b *url.URL) bool {
-	return a != nil && b != nil && a.Host == b.Host &&
-		(a.Scheme == b.Scheme || a.Scheme == "http" && b.Scheme == "https")
+// Only redirects may cross hosts, and only between a registrable domain and
+// its www alias. Never treat a shared suffix (e.g. github.io) as a site.
+func iconRedirectAllowed(a, b *url.URL) bool {
+	if a == nil || b == nil || (a.Scheme != b.Scheme && !(a.Scheme == "http" && b.Scheme == "https")) {
+		return false
+	}
+	if a.Host == b.Host {
+		return true
+	}
+	bare, alias := a.Host, b.Host
+	if len(bare) > len(alias) {
+		bare, alias = alias, bare
+	}
+	if _, err := netip.ParseAddr(bare); err == nil || alias != "www."+bare {
+		return false
+	}
+	domain, err := publicsuffix.EffectiveTLDPlusOne(bare)
+	return err == nil && domain == bare
 }
 
-func linkedFavicon(body []byte, site, final *url.URL) string {
-	if !sameIconOrigin(site, final) {
-		return ""
-	}
+var iconTypes = []string{"image/png", "image/jpeg", "image/x-icon", "image/vnd.microsoft.icon", "application/octet-stream"}
+
+func linkedFavicons(body []byte, final *url.URL) (links []string) {
 	tokens := html.NewTokenizer(bytes.NewReader(body))
 	for range 1500 {
 		switch tokens.Next() {
 		case html.ErrorToken:
-			return ""
+			return links
 		case html.EndTagToken:
 			if tokens.Token().DataAtom == atom.Head {
-				return ""
+				return links
 			}
 		case html.StartTagToken, html.SelfClosingTagToken:
 			tag := tokens.Token()
 			if tag.DataAtom == atom.Body {
-				return ""
+				return links
 			}
 			if tag.DataAtom != atom.Link {
 				continue
 			}
-			var href, rel string
+			var href, rel, kind string
 			for _, attr := range tag.Attr {
 				switch attr.Key {
 				case "rel":
 					rel = attr.Val
 				case "href":
 					href = attr.Val
+				case "type":
+					kind, _, _ = mime.ParseMediaType(attr.Val)
 				}
 			}
-			for _, relation := range strings.Fields(rel) {
-				if strings.EqualFold(relation, "icon") {
-					u, err := feedURL(rasterURL(href, final))
-					if err == nil && sameIconOrigin(site, u) {
-						return u.String()
-					}
-					break
-				}
+			if href == "" || (kind != "" && !slices.Contains(iconTypes, kind)) ||
+				!slices.Contains(strings.Fields(strings.ToLower(rel)), "icon") {
+				continue
+			}
+			u, err := feedURL(articleURL(href, final))
+			if err != nil || u.Host != final.Host || !iconRedirectAllowed(final, u) || slices.Contains(links, u.String()) {
+				continue
+			}
+			links = append(links, u.String())
+			if len(links) == 2 {
+				return links
 			}
 		}
 	}
-	return ""
+	return links
 }
 
 // Recognize PNG-backed ICO entries without passing arbitrary containers to the
@@ -126,22 +148,26 @@ func discoverFeedIcon(declared, page, icon fetcher) fetcher {
 		if err != nil {
 			return fetched{}, errNotFound
 		}
-		fallback := root.ResolveReference(&url.URL{Path: "/favicon.ico"}).String()
-		var linked string
-		if doc, err := page(ctx, root.String(), validators{}); err == nil {
-			linked = linkedFavicon(doc.Body, root, doc.URL)
+		var candidates []string
+		if doc, err := page(ctx, root.String(), validators{}); err == nil && iconRedirectAllowed(root, doc.URL) {
+			root = doc.URL
+			candidates = linkedFavicons(doc.Body, root)
 		} else if errors.Is(err, errImageBusy) {
 			return fetched{}, err
 		}
-		for _, candidate := range []string{linked, fallback} {
-			if candidate == "" || ctx.Err() != nil {
-				continue
+		fallback := root.ResolveReference(&url.URL{Path: "/favicon.ico"}).String()
+		if !slices.Contains(candidates, fallback) {
+			candidates = append(candidates, fallback)
+		}
+		for _, candidate := range candidates {
+			if ctx.Err() != nil {
+				break
 			}
 			result, err := icon(ctx, candidate, validators{})
 			if errors.Is(err, errImageBusy) {
 				return fetched{}, err
 			}
-			if err == nil && sameIconOrigin(root, result.URL) {
+			if err == nil && iconRedirectAllowed(root, result.URL) {
 				kind, _, _ := mime.ParseMediaType(result.ContentType)
 				switch kind {
 				case "image/png", "image/jpeg":
@@ -153,9 +179,6 @@ func discoverFeedIcon(declared, page, icon fetcher) fetcher {
 					}
 				}
 			}
-			if candidate == fallback {
-				break
-			}
 		}
 		return fetched{}, errNotFound
 	}
@@ -166,6 +189,6 @@ func feedIconFetcher(lookup resolver, connect connector, origin string, slots ch
 	return discoverFeedIcon(
 		imageFetcher(lookup, connect, origin, iconRasterProfile, slots),
 		resourceFetcher(lookup, connect, fetchProfile{accept: "text/html", kinds: []string{"text/html"}, timeout: iconRasterProfile.timeout, maxBody: 64 << 10, iconSite: true}, origin, slots),
-		resourceFetcher(lookup, connect, fetchProfile{accept: iconAccept, kinds: []string{"image/png", "image/jpeg", "image/x-icon", "image/vnd.microsoft.icon", "application/octet-stream"}, timeout: iconRasterProfile.timeout, maxBody: iconRasterProfile.input, iconSite: true}, origin, slots),
+		resourceFetcher(lookup, connect, fetchProfile{accept: iconAccept, kinds: iconTypes, timeout: iconRasterProfile.timeout, maxBody: iconRasterProfile.input, iconSite: true}, origin, slots),
 	)
 }
