@@ -601,7 +601,7 @@ try {
   assert.equal(iconCalls.length, requestsWhenHidden)
   assert(iconCalls.length > 0 && iconCalls.every((url) => url === `${origin}${iconPath}`))
   assert.deepEqual(imageVariants.filter(Boolean), [true])
-  const thumbnailPath = '/api/v1/articles/65/thumbnail'
+  const thumbnailPath = '/api/v1/articles/65/thumbnail/large'
   assert(!calls.some((call) => call.includes('/thumbnail')))
   assert.equal((await ctx.request.get(`${origin}${thumbnailPath}`)).status(), 403)
   assert.equal(await page.evaluate(async (path) => (await fetch(path)).status, thumbnailPath), 404)
@@ -929,7 +929,9 @@ try {
     </body></opml>`),
   }
   const importFile = async (status) => {
-    await settingsDialog.getByLabel('OPML file').setInputFiles(importFixture)
+    const chooser = authTab.waitForEvent('filechooser')
+    await settingsDialog.getByRole('button', { name: 'Choose OPML file' }).click()
+    await (await chooser).setFiles(importFixture)
     await settingsDialog.getByRole('button', { name: 'Import OPML' }).click()
     await settingsDialog.getByRole('status').filter({ hasText: status }).waitFor()
   }

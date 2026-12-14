@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
 	"image/png"
 	"net/http"
 	"net/http/httptest"
@@ -285,7 +286,7 @@ func TestHostedThumbnailsBehindHTTPSProxy(t *testing.T) {
 	const origin = "https://reader.example.org"
 	const host = "reader.example.org"
 	const capability = "/api/v1/newspaper-thumbnails"
-	const thumbnail = "/api/v1/articles/1/thumbnail"
+	const thumbnail = "/api/v1/articles/1/thumbnail/large"
 	const candidate = "https://publisher.example.org/image.png"
 	db := dbForTest(t, filepath.Join(t.TempDir(), "hosted.sqlite"))
 	if _, err := db.Exec(`INSERT INTO feeds(id,url) VALUES (1,'https://publisher.example.org/rss');
@@ -379,13 +380,48 @@ INSERT INTO articles(id,feed_id,item_key,image_url,title,url,content) VALUES (1,
 			}
 			if tc.status == 200 {
 				shape, err := png.DecodeConfig(resp.Body)
-				if err != nil || shape.Width != 256 || shape.Height != 128 || resp.Header.Get("Cache-Control") != "no-store" || loads.Load() != 1 {
+				if err != nil || shape.Width != 512 || shape.Height != 256 || resp.Header.Get("Cache-Control") != "no-store" || loads.Load() != 1 {
 					t.Fatalf("unexpected raster or fetch count: %+v %v %d", shape, err, loads.Load())
 				}
 			} else if loads.Load() != 0 {
 				t.Fatal("unexpected publisher request")
 			}
 		})
+	}
+}
+
+func TestNewspaperThumbnailSizeAndFiltering(t *testing.T) {
+	// Sampling every other column would turn these stripes solid black.
+	img := image.NewGray(image.Rect(0, 0, 2048, 1024))
+	for i := 1; i < len(img.Pix); i += 2 {
+		img.Pix[i] = 255
+	}
+	var input bytes.Buffer
+	if err := png.Encode(&input, img); err != nil {
+		t.Fatal(err)
+	}
+	loads := 0
+	fetch := func(context.Context, string, validators) (fetched, error) {
+		loads++
+		return fetched{ContentType: "image/png", Body: input.Bytes()}, nil
+	}
+	budget := 256 << 10
+	for _, width := range []int{1024, 512} {
+		asset, err := fetchRaster(t.Context(), fetch, "", newspaperRasterProfile, budget)
+		if err != nil || len(asset.Data) > budget {
+			t.Fatalf("thumbnail: %v, %d bytes", err, len(asset.Data))
+		}
+		got, err := png.Decode(bytes.NewReader(asset.Data))
+		if err != nil || got.Bounds() != image.Rect(0, 0, width, width/2) {
+			t.Fatalf("expected width %d, got %d bytes: %v", width, len(asset.Data), err)
+		}
+		budget = len(asset.Data) - 1 // Force fallback without relying on a specific PNG encoder.
+		if r, _, _, _ := got.At(20, 20).RGBA(); r < 120*257 || r > 135*257 {
+			t.Fatalf("expected blended gray, got %d", r/257)
+		}
+	}
+	if loads != 2 {
+		t.Fatalf("size fallback refetched the image: %d loads", loads)
 	}
 }
 
@@ -399,7 +435,7 @@ INSERT INTO articles(id,feed_id,item_key,image_url,title,url,content) VALUES
 	data := fixtureRaster(t, 64, 32, "image/png")
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
-	s := articleThumbnails(db, func(ctx context.Context, _ string, _ validators) (fetched, error) {
+	s, newspaper := articleThumbnails(db, func(ctx context.Context, _ string, _ validators) (fetched, error) {
 		select {
 		case <-release:
 			return fetched{Body: data, ContentType: "image/png"}, nil
@@ -423,7 +459,7 @@ INSERT INTO articles(id,feed_id,item_key,image_url,title,url,content) VALUES
 		}
 	}
 	for _, id := range []int64{1, 3} {
-		if _, err := s.get(ctx, id, 0); !errors.Is(err, errImageBusy) {
+		if _, err := newspaper.get(ctx, id, 0); !errors.Is(err, errImageBusy) {
 			t.Fatalf("duplicate or saturated request did not fail fast: %v", err)
 		}
 	}

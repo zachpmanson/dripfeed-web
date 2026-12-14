@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	xdraw "golang.org/x/image/draw"
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 )
@@ -114,33 +115,57 @@ func fetchRaster(ctx context.Context, fetch fetcher, raw string, p rasterProfile
 	if err != nil || ctx.Err() != nil || source.Bounds() != image.Rect(0, 0, c.Width, c.Height) {
 		return raster{}, nil
 	}
-	w, h := c.Width, c.Height
-	if largest := max(w, h); largest > p.edge {
-		w, h = max(1, w*p.edge/largest), max(1, h*p.edge/largest)
+	large := p == newspaperRasterProfile
+	edge := min(p.edge, max(c.Width, c.Height))
+	for ctx.Err() == nil {
+		asset, err := encodeRaster(ctx, source, kind, edge, min(output, p.output), large)
+		if err == nil && ctx.Err() == nil {
+			return asset, nil
+		}
+		// A detailed PNG can exceed the byte cap. Downsize the same decoded
+		// source rather than losing the card image or fetching it again.
+		if !large || !errors.Is(err, errImageUnavailable) || edge <= thumbnailRasterProfile.edge {
+			break
+		}
+		edge = max(edge/2, thumbnailRasterProfile.edge)
 	}
+	return raster{}, nil
+}
+
+func encodeRaster(ctx context.Context, source image.Image, kind string, edge, limit int, smooth bool) (raster, error) {
+	width, height := source.Bounds().Dx(), source.Bounds().Dy()
+	largest := max(width, height)
+	w, h := max(1, width*edge/largest), max(1, height*edge/largest)
 	// Start with fresh 8-bit pixels, even if the publisher image fits as-is.
 	// The encoder never receives publisher metadata, ancillary chunks or bytes.
 	clean := image.NewNRGBA(image.Rect(0, 0, w, h))
-	if w == c.Width && h == c.Height {
+	if edge == largest {
 		draw.Draw(clean, clean.Bounds(), source, image.Point{}, draw.Src)
+	} else if smooth {
+		// ApproxBiLinear avoids a full intermediate float buffer per job.
+		xdraw.ApproxBiLinear.Scale(clean, clean.Bounds(), source, source.Bounds(), draw.Src, nil)
 	} else {
 		for y := range h {
-			if ctx.Err() != nil {
-				return raster{}, nil
+			if err := ctx.Err(); err != nil {
+				return raster{}, err
 			}
 			for x := range w {
-				clean.Set(x, y, source.At(x*c.Width/w, y*c.Height/h))
+				clean.Set(x, y, source.At(x*width/w, y*height/h))
 			}
 		}
 	}
-	encoded := rasterBuffer{ctx: ctx, limit: min(output, p.output)}
+	if err := ctx.Err(); err != nil {
+		return raster{}, err
+	}
+	encoded := rasterBuffer{ctx: ctx, limit: limit}
+	var err error
 	if kind == "image/jpeg" {
 		err = jpeg.Encode(&encoded, clean, &jpeg.Options{Quality: 80})
 	} else {
 		err = (&png.Encoder{CompressionLevel: png.BestSpeed}).Encode(&encoded, clean)
 	}
-	if err != nil || ctx.Err() != nil {
-		return raster{}, nil
+	if err != nil {
+		return raster{}, err
 	}
 	return raster{MIME: kind, Data: encoded.buf.Bytes()}, nil
 }
